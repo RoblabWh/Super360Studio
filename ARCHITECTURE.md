@@ -19,6 +19,7 @@ Super360Studio/
     __init__.py
     gemeinsam.py         # Kleinhelfer aller core-Module (atomares JSON, Abbruch, Fortschritt, Grau …)
     kalibrierung.py      # welche Kamera-Kalibrierung gilt: CALIB_CANDIDATES, default_calib
+    installation.py      # welche Teile installiert sind (ROS, Mäander, COLMAP, Splat, CloudCompare)
     bag_reader.py        # rosbags-basiert (kein ROS-Sourcing nötig), ThreadLocalBag
     recording.py         # Datenformat der FAST-LIO-Aufzeichnung, Kippkorrektur
     fastlio_runner.py    # Subprozess-Orchestrierung fast_lio + bag play + Recorder
@@ -1214,10 +1215,11 @@ Zusammenführen, Einfärbung (360°-Kamera), Mäander-Einfärbung, Gaussian Spla
 Fusion, mit den Knopftexten) · **Ansicht** (Farbe ▸, Hintergrund ▸, Bereich ▸,
 Kantenbetonung (EDL), Ansicht zurücksetzen, Höhenschnitt aufheben, Zweiten Flug
 (orange) zeigen, Seitenleiste, alle Abschnitte auf/zu) · **Werkzeuge** (Messen,
-Explorationsgrad neu berechnen, RViz-Wiedergabe ▸, Einstellungen auf Vorgabe) ·
-**Hilfe**. 15 Kürzel (u. a. Ctrl+O, F5, F6, F7, M, R, Ctrl+B).
+Explorationsgrad neu berechnen, RViz-Wiedergabe ▸, Einstellungen auf Vorgabe,
+Installierte Teile prüfen) · **Hilfe**. 15 Kürzel (u. a. Ctrl+O, F5, F6, F7, M, R,
+Ctrl+B).
 
-`BEFEHLE` beschreibt jeden der 47 Befehle an einer Stelle (`Befehl`: schluessel,
+`BEFEHLE` beschreibt jeden der 48 Befehle an einer Stelle (`Befehl`: schluessel,
 text, handler, menue, kuerzel, tooltip, braucht, frei_bei_busy, schaltbar, signal,
 knopf, trenner). `baue(win)` legt Menü und Aktionen an, bevor die Seitenleiste
 entsteht, und scheitert laut, wenn dem Fenster ein Handler fehlt. Knöpfe der
@@ -1228,6 +1230,22 @@ einen Zustand (`bag`, `rec`, `world`, `calib`, `flug`, `lage`, `thermal`,
 `zweitflug`, `fusion`) und ruft `schalte(actions, zustand, busy)`: ein gesperrter
 Befehl nennt im Tooltip, was fehlt (`GRUENDE`), während eines Schritts
 `GRUND_BESCHAEFTIGT`, außer er ist `frei_bei_busy`.
+
+`braucht` nennt außerdem die nachrüstbaren Teile aus `core.installation.TEILE`:
+`ros` (Karte berechnen), `maeander` (alle Mäanderbefehle, Mäander- und
+Gemeinsam-Splat), `colmap` (Ausrichten, Automatisch, Einfärben, Mäander- und
+Gemeinsam-Splat), `splat` (die drei Splat-Befehle), `cloudcompare` (Punktwolke und
+Mesh in CloudCompare). Fehlt eins, ist der Befehl grau, und der Tooltip nennt nur
+`grund_installation(…)`: „Nicht installiert: <Teil> – mit ./installieren.sh
+nachrüsten.“, auch während eines Schritts. Abschnitte und Knöpfe bleiben sichtbar.
+Das Fenster erkennt die Teile einmal in `__init__` (`_installiert`), Werkzeuge ▸
+Installierte Teile prüfen (`_on_teile_pruefen`) erkennt neu. `_freigabe_teile`
+lässt `colmap` gelten, solange kein Flug samt Projekt gewählt ist oder im
+Arbeitsordner `meander/` schon ein COLMAP-Modell liegt (`meander.hat_modell`).
+Außerhalb der Tabelle: die RViz-Wiedergabe (`_refresh_rviz_state`) ist ohne `ros`
+gesperrt und nennt den Grund an allen drei Befehlen; „Zweiten Flug laden“ fragt
+ohne `ros` nicht nach einer Kartenberechnung, sondern meldet sie als nicht möglich.
+`splat_pruefen` und `meander` bleiben frei.
 
 ### Einstellungen (`ui/fenster/einstellungen.py`)
 
@@ -1376,6 +1394,28 @@ def lade_temperatur(out_dir, n_points) -> np.ndarray | None
 def meta_lesen(ordner) -> dict | None; def passt(ordner, **soll) -> bool
     # meta_lesen: None auch, wenn meta.json kein JSON-Objekt ist; passt dann False
 ```
+
+## core/installation.py
+
+Welche nachrüstbaren Teile da sind, nur über Dateien und Pfade (kein Interpreter
+wird gestartet, rund 1 ms). `TEILE` = {Schlüssel: Name in der Oberfläche}.
+
+```python
+VARIABLE = "SUPER360_TEILE"   # "alle", "keine" oder "ros,splat": legt das Ergebnis fest
+def erkennen() -> dict         # {"ros", "maeander", "colmap", "splat", "cloudcompare": bool}
+# ros:          ROS_SETUPS alle da (/opt/ros/humble, ~/ws_livox, ~/fastlio2_ws, je install/setup.bash)
+# maeander:     colorize_pipeline/ in einem von meander.PIPELINE_CANDIDATES
+# colmap:       Pipeline da und ein Interpreter aus colorize_pipeline.sfm._KANDIDATEN
+#               mit pycolmap (eigener: find_spec, sonst <prefix>/lib/python3*/*-packages)
+# splat:        ein Interpreter aus splat.PYTHON_KANDIDATEN mit torch und gsplat
+# cloudcompare: SUPER360_CLOUDCOMPARE, ein Programm im PATH oder das Flatpak-Verzeichnis
+```
+
+Ob ein Interpreter wirklich rechnet, prüfen erst „GPU und Interpreter prüfen“
+(`splat.find_splat_python`) und die Pipeline (`meander.find_colmap_python`).
+exiftool ist kein Teil: die Pipeline liest die Geotags ohne ihn mit Pillow. Die
+Prüfwerkzeuge unter `scripts/umbau/` setzen `SUPER360_TEILE=alle`
+(`basis.wurzel_setzen`), `teile_probe.py` fährt die Freigabe je Teil am echten Fenster.
 
 ## Teststrategie
 

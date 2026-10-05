@@ -4,70 +4,97 @@
 
 ## Vor dem ersten Start
 
-Getestet auf **Ubuntu 22.04** mit dem System-Python **3.10** und einem
-Grafiktreiber mit OpenGL ≥ 3.2 (die 3D-Ansicht ist VTK). Was davon da ist,
-prüft ein Skript und sagt zu jedem fehlenden Teil den Befehl:
+Dieser Branch ist für **Ubuntu 22.04** mit dem System-Python **3.10** und ROS 2
+**Humble**; dazu ein Grafiktreiber mit OpenGL ≥ 3.2 (die 3D-Ansicht ist VTK).
+Für Ubuntu 24.04 gibt es den Branch `Ubuntu-24.04`.
+
+Eingerichtet wird mit einem Skript im Repo-Ordner:
 
 ```bash
-python3 scripts/pruefe_installation.py
+./installieren.sh
+```
+
+Es sieht zuerst per `git fetch` nach einem neuen Stand, zeigt die neuen Commits
+und holt sie nach Rückfrage mit `git pull --ff-only` — bei lokalen Änderungen
+nicht, dann sagt es warum. Danach zeigt es, was schon da ist, und fragt, was
+dazukommen soll; die App selbst ist immer dabei. Fehlende apt-Pakete
+installiert es mit `sudo`, das es selbst aufruft, nachdem es die Liste gezeigt
+hat; alles andere landet ohne sudo im Home. Was schon da ist, überspringt es,
+ein zweiter Aufruf rüstet also nach und bringt dabei den Stand auf neu. Am Ende
+läuft `scripts/pruefe_installation.py`. Auf Ubuntu 24.04 bietet es statt
+weiterzumachen den Wechsel auf den passenden Branch an.
+
+Ohne Rückfragen (holt dabei auch einen neuen Stand, `--kein-update` lässt das aus):
+
+```bash
+./installieren.sh --alles --ja        # einzeln: --ros --colmap --splat --cloudcompare --starter
 ```
 
 Was man braucht, hängt davon ab, was man machen will:
 
-| Teil | wofür | Pflicht? |
-|---|---|---|
-| PyQt5, VTK (apt) + Python-Pakete (pip) | App starten, Projekte öffnen, ansehen, messen, exportieren | **ja** |
-| PointCloudMerger (Nachbar-Repo) | Mäander-Einfärbung aus dem DJI-Flug | für Mäander |
-| Interpreter mit `pycolmap` | neue COLMAP-Rekonstruktion eines Mäanderfluges | nur ohne fertiges Modell |
-| ROS 2 Humble + Livox-Treiber + FAST_LIO_ROS2 | **Karte berechnen** aus einem Rosbag | nur dafür |
-| EPIC_ros2 | RViz-Wiedergabe (`traj_utils`/`quadrotor_msgs`) | nur dafür |
-| Interpreter mit torch + gsplat, NVIDIA-GPU | Einfärben per Gaussian Splat | nur dafür |
+| Teil | wofür | Schalter | Pflicht? |
+|---|---|---|---|
+| PyQt5, VTK (apt) + Python-Pakete (pip) | App starten, Projekte öffnen, ansehen, messen, exportieren | immer | **ja** |
+| ROS 2 Humble + Livox-SDK2 + livox_ros_driver2 + FAST_LIO_ROS2 | **Karte berechnen** aus einem Rosbag, RViz-Wiedergabe | `--ros` | nur dafür |
+| Interpreter mit `pycolmap` (`~/.venvs/colmap`) | neue COLMAP-Rekonstruktion eines Mäanderfluges | `--colmap` | nur ohne fertiges Modell |
+| PointCloudMerger (Nachbar-Repo) | Mäander-Einfärbung aus dem DJI-Flug | von Hand | für Mäander |
+| Interpreter mit torch + gsplat (`~/.venvs/splat`), NVIDIA-GPU | Einfärben per Gaussian Splat | `--splat` | nur dafür |
+| CloudCompare (apt) | Wolke in CloudCompare öffnen | `--cloudcompare` | nein |
+| Eintrag im Anwendungsmenü | Start ohne Terminal | `--starter` | nein |
+| EPIC_ros2 | RViz-Wiedergabe der Drohnen-Bags (`traj_utils`/`quadrotor_msgs`) | von Hand | nur dafür |
 
 Ein fertiges Projekt (z. B. ein exportierter Ordner) lässt sich also mit den
 Pflichtteilen allein öffnen, ansehen, messen, einfärben aus der Mäander-Ebene
 und exportieren — ROS braucht es nur zum Berechnen der Karte.
 
-### 1. Pflicht: GUI und Python-Pakete
+Nachsehen, ohne etwas zu ändern (nennt zu jedem fehlenden Teil den Befehl):
 
 ```bash
-sudo apt install python3-pip python3-pyqt5 python3-pyqt5.qtopengl python3-vtk9
+python3 scripts/pruefe_installation.py
+```
+
+### Von Hand
+
+Was das Skript tut, als Referenz für einen einzelnen Schritt oder ein anderes
+System.
+
+**App.** PyQt5 und VTK bewusst aus **apt** (getestet: PyQt5 5.15.6, VTK 9.1.0)
+— die pip-Wheels von VTK bringen eigene Qt-Bindungen mit und vertragen sich
+damit nicht zuverlässig. `requirements.txt` enthält den Rest (numpy, scipy,
+opencv-python, open3d, rosbags 0.10, Pillow, laspy, pyproj, pyqtdarktheme,
+pyopencl) mit den getesteten Versionen als Kommentar. Fehlt `pyqtdarktheme`,
+startet die App im Standard-Look.
+
+```bash
+sudo apt install python3-pip python3-pyqt5 python3-pyqt5.qtopengl python3-pyqt5.qtsvg python3-vtk9
 pip install --user -r requirements.txt
 ```
 
-PyQt5 und VTK bewusst aus **apt** (getestet: PyQt5 5.15.6, VTK 9.1.0) — die
-pip-Wheels von VTK bringen eigene Qt-Bindungen mit und vertragen sich damit
-nicht zuverlässig. `requirements.txt` enthält den Rest (numpy, scipy,
-opencv-python, open3d, rosbags 0.10, Pillow, laspy, pyproj, pyqtdarktheme)
-mit den getesteten Versionen als Kommentar. Fehlt `pyqtdarktheme`, startet die
-App im Standard-Look.
-
-### 2. Mäander-Einfärbung
+**Mäander-Einfärbung.** Gesucht wird unter `~/PointCloudMerger` und neben
+diesem Repo. Temperaturen aus den Thermalbildern brauchen **kein** DJI-SDK (s.
+„Temperaturen“). Liegt im Projekt noch kein COLMAP-Modell des Fluges, rechnet
+die App eins — dafür braucht es einen Interpreter mit `pycolmap`, getrennt vom
+System-Python (`--colmap`):
 
 ```bash
 git clone git@github.com:LenaKremer98/PointCloudMerger.git ~/PointCloudMerger
-sudo apt install libimage-exiftool-perl        # optional: Geotags schneller
-```
-
-Gesucht wird unter `~/PointCloudMerger` und neben diesem Repo. Temperaturen aus
-den Thermalbildern brauchen **kein** DJI-SDK (s. „Temperaturen“).
-
-Liegt im Projekt noch kein COLMAP-Modell des Fluges, rechnet die App eins — dafür
-braucht es einen Interpreter mit `pycolmap`, getrennt vom System-Python:
-
-```bash
+sudo apt install python3.10-venv libimage-exiftool-perl   # exiftool: Geotags schneller
 python3 -m venv ~/.venvs/colmap
-~/.venvs/colmap/bin/pip install pycolmap        # getestet: 4.0.4
+~/.venvs/colmap/bin/pip install pycolmap==4.0.4 numpy==1.26.4 pillow==12.2.0
 ```
 
-### 3. Karte berechnen (FAST-LIO2)
-
-Nur dafür braucht es ROS 2 Humble. Die App erwartet die Workspaces unter
+**Karte berechnen (FAST-LIO2).** Die App erwartet die Workspaces unter
 `~/ws_livox` und `~/fastlio2_ws` und sourct sie selbst — vor dem Start der App
-muss nichts gesourct werden. Kurzfassung (Details in den READMEs der Repos):
+muss nichts gesourct werden. Das Skript klont die Fremd-Repos auf den Ständen,
+mit denen die Referenzkarten entstanden sind (Livox-SDK2 `6a94015`,
+livox_ros_driver2 `6b9356c`, FAST_LIO_ROS2 `18418bc`), und legt das Livox-SDK2
+ohne sudo nach `~/Livox-SDK2/install`; ein SDK unter `/usr/local` nimmt es,
+wenn schon eins da ist. Kurzfassung von Hand:
 
 ```bash
 # ROS 2 Humble (https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)
-sudo apt install ros-humble-desktop ros-humble-pcl-ros libpcl-dev libeigen3-dev \
+sudo apt install ros-humble-ros-base ros-humble-rviz2 ros-humble-mavros-msgs \
+                 ros-humble-pcl-ros libpcl-dev libeigen3-dev libapr1-dev \
                  python3-colcon-common-extensions
 
 # Livox-SDK2
@@ -91,13 +118,29 @@ cd ~/fastlio2_ws && source /opt/ros/humble/setup.bash \
 Konfiguration für die Super-Drohne (jeder Rohpunkt, volle Scans, Lidar-IMU-
 Extrinsik der Mid-360) und liegt deshalb unter `config/fastlio/` in diesem Repo.
 Ohne sie schlägt „Karte berechnen“ fehl. Nach einer Änderung neu bauen, der
-Workspace ist ohne `--symlink-install` gebaut.
+Workspace ist ohne `--symlink-install` gebaut; `./installieren.sh --ros` merkt
+eine geänderte `whs_dense.yaml` und baut neu.
 
 Optional für die RViz-Wiedergabe: [EPIC](https://github.com/Robotics-STAR-Lab/EPIC)
 als `~/EPIC_ros2` bauen — ohne dessen Nachrichtentypen bricht `ros2 bag play`
 bei den Drohnen-Bags ab.
 
-### 4. Tests (optional)
+**Gaussian Splat.** Eigener Interpreter unter `~/.venvs/splat` mit torch 2.8.0
+(cu128) und gsplat 1.5.3, aus den Quellen gebaut für sm_86, sm_89 und sm_120
+(s. „Gaussian Splat → Voraussetzungen“). Das CUDA 12.8 dafür holt das Skript ohne
+sudo aus NVIDIAs Archiven nach `~/.venvs/splat/cuda`; der NVIDIA-Treiber muss
+CUDA 12.8 können (ab Version 570).
+
+```bash
+python3 -m venv ~/.venvs/splat
+~/.venvs/splat/bin/pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+~/.venvs/splat/bin/pip install numpy==2.2.6 pillow==12.3.0 ninja jaxtyping rich packaging
+# CUDA 12.8 (nvcc, cudart, cccl, nvtx, profiler_api) nach ~/.venvs/splat/cuda, dann:
+TORCH_CUDA_ARCH_LIST="8.6;8.9;12.0" CUDA_HOME=~/.venvs/splat/cuda PATH=~/.venvs/splat/cuda/bin:$PATH \
+  ~/.venvs/splat/bin/pip install --no-build-isolation --no-deps --no-binary gsplat gsplat==1.5.3
+```
+
+**Tests (optional).**
 
 ```bash
 sudo apt install xvfb
@@ -133,7 +176,11 @@ bleibt.
 Während ein Schritt läuft (Karte, Einfärben, Ausrichten …), sind die übrigen
 Befehle grau; ihr Tooltip endet dann mit „Gesperrt, solange ein Schritt läuft.“
 Auch sonst nennt der Tooltip eines grauen Knopfes oder Menüeintrags, was fehlt,
-etwa „Erst ein Rosbag öffnen.“ Abgebrochen wird über den Knopf in der Statusleiste.
+etwa „Erst ein Rosbag öffnen.“ Fehlt ein Bestandteil auf dem Rechner (etwa ROS
+für „Karte berechnen“ oder der Splat-Interpreter), sind dessen Befehle ebenfalls
+grau, mit dem Hinweis „mit ./installieren.sh nachrüsten“; danach erkennt
+**Werkzeuge → Installierte Teile prüfen** sie ohne Neustart. Abgebrochen wird über
+den Knopf in der Statusleiste.
 
 Das Menü **Ansicht** führt Farbe, Hintergrund, Bereich (die Reiter 3D-Karte,
 360°-Video, GPS, Protokoll) und Kantenbetonung (EDL); Hintergrund und
@@ -682,10 +729,11 @@ Ein Interpreter mit torch und gsplat, gesucht unter `SUPER360_SPLAT_PYTHON`,
 was fehlt. Die Prüfung rechnet einen echten gsplat-Kernel: gsplat ist für bestimmte
 Kartenarchitekturen gebaut, und ein Bau nur für eine RTX 50xx (sm_120) bricht auf
 einer RTX 3060 Ti (sm_86) erst im Training mit „no kernel image is available“ ab.
-Teilen sich Rechner die venv, für alle bauen:
+Teilen sich Rechner die venv, für alle bauen (`./installieren.sh --splat` baut für
+sm_86, sm_89 und sm_120):
 
 ```bash
-TORCH_CUDA_ARCH_LIST="8.6;12.0" CUDA_HOME=~/.venvs/splat/cuda PATH=~/.venvs/splat/cuda/bin:$PATH \
+TORCH_CUDA_ARCH_LIST="8.6;8.9;12.0" CUDA_HOME=~/.venvs/splat/cuda PATH=~/.venvs/splat/cuda/bin:$PATH \
   ~/.venvs/splat/bin/pip install --no-build-isolation --no-deps --force-reinstall \
   --no-binary gsplat gsplat==1.5.3        # rund 15 Minuten
 ```

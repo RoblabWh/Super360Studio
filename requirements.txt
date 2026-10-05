@@ -10,7 +10,11 @@
 
 numpy>=1.24            # 2.2.6
 scipy>=1.10            # 1.14.1   cKDTree(workers=...), ndimage, optimize, Rotation
-opencv-python>=4.8     # 4.12.0   Remap, Canny, Bild-IO
+opencv-python>=4.8,<5  # 4.12.0   Remap, Canny, Bild-IO. Nicht 5.x: dort rechnet remap
+                       #          INTER_LINEAR exakt statt mit 1/32-Festkomma, die
+                       #          Farben weichen um bis zu 6 Stufen ab und die
+                       #          OpenCL-Einfaerbung (bildet das Festkomma nach) ist
+                       #          nicht mehr bitgleich zur CPU
 open3d>=0.17           # 0.19.0   Normalen, Voxelraster, ICP/FGR beim Zusammenfuehren
 rosbags>=0.10,<0.11    # 0.10.10  ROS2-Bags ohne ROS lesen (get_typestore, Stores)
 Pillow>=9.0            # 12.1.1   Bilder, EXIF/XMP

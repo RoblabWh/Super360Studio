@@ -4,7 +4,8 @@
     python3 scripts/pruefe_installation.py
 
 Getrennt nach PFLICHT (ohne startet die App nicht oder kann nichts laden) und
-den Teilen, die nur einzelne Schritte brauchen. Aendert nichts.
+den Teilen, die nur einzelne Schritte brauchen. Aendert nichts; nachgeruestet
+wird mit ./installieren.sh (Schalter je Teil in den Hinweisen).
 """
 
 from __future__ import annotations
@@ -53,12 +54,12 @@ if sys.version_info[:2] != (3, 10):
     print("  Hinweis: getestet mit Python 3.10 (Ubuntu 22.04, ROS 2 Humble).")
 
 print("\nPflicht — ohne startet die App nicht:")
-modul("PyQt5", "sudo apt install python3-pyqt5 python3-pyqt5.qtopengl")
-modul("vtk", "sudo apt install python3-vtk9")
+modul("PyQt5", "./installieren.sh (apt: python3-pyqt5 python3-pyqt5.qtopengl)")
+modul("vtk", "./installieren.sh (apt: python3-vtk9)")
 for name, paket in (("numpy", "pip"), ("scipy", "pip"), ("cv2", "pip: opencv-python"),
                     ("open3d", "pip"), ("rosbags", "pip"), ("PIL", "pip: Pillow"),
                     ("laspy", "pip"), ("pyproj", "pip")):
-    modul(name, f"pip install --user -r requirements.txt ({paket})")
+    modul(name, f"./installieren.sh (pip install --user -r requirements.txt: {paket})")
 try:
     from rosbags.typesys import Stores, get_typestore  # noqa: F401
     zeile(True, "rosbags mit get_typestore/Stores (ab 0.10)")
@@ -77,9 +78,9 @@ except Exception:  # noqa: BLE001
     pcm = (os.path.join(HOME, "PointCloudMerger"), os.path.join(ROOT, "..", "PointCloudMerger"))
 da = next((p for p in pcm if os.path.isdir(os.path.join(p, "colorize_pipeline"))), None)
 zeile(bool(da), f"PointCloudMerger/colorize_pipeline{' in ' + os.path.abspath(da) if da else ''}",
-      "git clone git@github.com:LenaKremer98/PointCloudMerger.git ~/PointCloudMerger")
+      "git clone git@github.com:LenaKremer98/PointCloudMerger.git ~/PointCloudMerger", False)
 zeile(bool(shutil.which("exiftool")), "exiftool (Geotags schneller; ohne liest Pillow)",
-      "sudo apt install libimage-exiftool-perl", False)
+      "./installieren.sh --colmap", False)
 colmap = None
 if da:
     # Nur sfm laden (reine Standardbibliothek): fehlt PIL oder scipy, soll
@@ -92,7 +93,7 @@ if da:
         colmap = None
 zeile(bool(colmap), f"Interpreter mit pycolmap{': ' + colmap if colmap else ''} "
       "(nur für eine neue COLMAP-Rekonstruktion)",
-      "python3 -m venv ~/.venvs/colmap && ~/.venvs/colmap/bin/pip install pycolmap", False)
+      "./installieren.sh --colmap", False)
 
 print("\nGaussian Splat (Einfärbung über alle Bilder zugleich, braucht eine NVIDIA-GPU):")
 try:
@@ -101,22 +102,18 @@ try:
 except Exception as exc:  # noqa: BLE001
     py, info = None, {"fehler": f"{type(exc).__name__}: {exc}"}
 zeile(bool(py), f"Interpreter mit torch und gsplat{': ' + py if py else ''}",
-      "python3 -m venv ~/.venvs/splat && ~/.venvs/splat/bin/pip install torch gsplat "
-      "(oder SUPER360_SPLAT_PYTHON setzen)", False)
+      "./installieren.sh --splat (oder SUPER360_SPLAT_PYTHON setzen)", False)
 if py:
     gpu = f" {info['gpu']} ({info['vram_gb']} GB)" if info.get("cuda") else ""
     zeile(bool(info.get("cuda")), f"CUDA-GPU{gpu}", splat_mod.hinweis(info) or "", False)
 
 print("\nKarte berechnen (FAST-LIO2, braucht ROS 2 Humble):")
 for pfad, hinweis in (
-        ("/opt/ros/humble/setup.bash", "ROS 2 Humble: sudo apt install ros-humble-ros-base"),
-        (f"{HOME}/ws_livox/install/setup.bash",
-         "livox_ros_driver2 in ~/ws_livox bauen (s. README)"),
-        (f"{HOME}/fastlio2_ws/install/setup.bash",
-         "FAST_LIO_ROS2 in ~/fastlio2_ws bauen (s. README)"),
+        ("/opt/ros/humble/setup.bash", "./installieren.sh --ros"),
+        (f"{HOME}/ws_livox/install/setup.bash", "./installieren.sh --ros"),
+        (f"{HOME}/fastlio2_ws/install/setup.bash", "./installieren.sh --ros"),
         (f"{HOME}/fastlio2_ws/install/fast_lio/share/fast_lio/config/whs_dense.yaml",
-         "cp config/fastlio/whs_dense.yaml ~/fastlio2_ws/src/FAST_LIO_ROS2/config/ "
-         "und neu bauen")):
+         "./installieren.sh --ros (kopiert config/fastlio/whs_dense.yaml und baut neu)")):
     zeile(os.path.exists(pfad), pfad.replace(HOME, "~"), hinweis, False)
 if os.path.exists("/opt/ros/humble/setup.bash"):
     r = subprocess.run(["bash", "-c", "source /opt/ros/humble/setup.bash && command -v ros2"],
@@ -124,6 +121,15 @@ if os.path.exists("/opt/ros/humble/setup.bash"):
     zeile(r.returncode == 0, "ros2 im ROS-Environment", "ROS-Installation prüfen", False)
 zeile(os.path.exists(f"{HOME}/EPIC_ros2/install/setup.bash"),
       "~/EPIC_ros2 (nur RViz-Wiedergabe: traj_utils/quadrotor_msgs)", "", False)
+
+print("\nCloudCompare (Wolke dort öffnen):")
+try:
+    from core import mesh as mesh_mod
+    cc = mesh_mod.find_cloudcompare()
+except Exception:  # noqa: BLE001
+    cc = None
+zeile(bool(cc), f"CloudCompare{': ' + ' '.join(cc) if cc else ''}",
+      "./installieren.sh --cloudcompare", False)
 
 print("\nTests (optional):")
 zeile(bool(shutil.which("xvfb-run")), "xvfb-run (GUI-Tests ohne Bildschirm)",
