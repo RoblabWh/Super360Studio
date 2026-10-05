@@ -69,14 +69,20 @@ except Exception:  # noqa: BLE001
 print("\nOptional:")
 modul("qdarktheme", "pip install --user pyqtdarktheme", False, "dunkles Theme")
 
-print("\nMäander-Einfärbung (DJI-Kartierungsflug):")
+# Dieselben Orte wie die App (core.installation); ohne die Python-Pakete
+# laedt das Modul nicht, dann gelten die Orte hier.
 sys.path.insert(0, ROOT)
 try:
-    from core import meander as meander_mod
-    pcm = meander_mod.PIPELINE_CANDIDATES
+    from core import installation
 except Exception:  # noqa: BLE001
+    installation = None
+
+print("\nMäander-Einfärbung (DJI-Kartierungsflug):")
+if installation:
+    da = installation.pipeline_ort()
+else:
     pcm = (os.path.join(HOME, "PointCloudMerger"), os.path.join(ROOT, "..", "PointCloudMerger"))
-da = next((p for p in pcm if os.path.isdir(os.path.join(p, "colorize_pipeline"))), None)
+    da = next((p for p in pcm if os.path.isdir(os.path.join(p, "colorize_pipeline"))), None)
 zeile(bool(da), f"PointCloudMerger/colorize_pipeline{' in ' + os.path.abspath(da) if da else ''}",
       "git clone git@github.com:LenaKremer98/PointCloudMerger.git ~/PointCloudMerger", False)
 zeile(bool(shutil.which("exiftool")), "exiftool (Geotags schneller; ohne liest Pillow)",
@@ -108,13 +114,14 @@ if py:
     zeile(bool(info.get("cuda")), f"CUDA-GPU{gpu}", splat_mod.hinweis(info) or "", False)
 
 print("\nKarte berechnen (FAST-LIO2, braucht ROS 2 Humble):")
-for pfad, hinweis in (
-        ("/opt/ros/humble/setup.bash", "./installieren.sh --ros"),
-        (f"{HOME}/ws_livox/install/setup.bash", "./installieren.sh --ros"),
-        (f"{HOME}/fastlio2_ws/install/setup.bash", "./installieren.sh --ros"),
-        (f"{HOME}/fastlio2_ws/install/fast_lio/share/fast_lio/config/whs_dense.yaml",
-         "./installieren.sh --ros (kopiert config/fastlio/whs_dense.yaml und baut neu)")):
-    zeile(os.path.exists(pfad), pfad.replace(HOME, "~"), hinweis, False)
+setups = installation.ROS_SETUPS if installation else (
+    "/opt/ros/humble/setup.bash", f"{HOME}/ws_livox/install/setup.bash",
+    f"{HOME}/fastlio2_ws/install/setup.bash")
+for pfad in setups:
+    zeile(os.path.exists(pfad), pfad.replace(HOME, "~"), "./installieren.sh --ros", False)
+zeile(os.path.exists(f"{HOME}/fastlio2_ws/install/fast_lio/share/fast_lio/config/whs_dense.yaml"),
+      "~/fastlio2_ws/install/fast_lio/share/fast_lio/config/whs_dense.yaml",
+      "./installieren.sh --ros (kopiert config/fastlio/whs_dense.yaml und baut neu)", False)
 if os.path.exists("/opt/ros/humble/setup.bash"):
     r = subprocess.run(["bash", "-c", "source /opt/ros/humble/setup.bash && command -v ros2"],
                        capture_output=True, text=True)
@@ -123,17 +130,20 @@ zeile(os.path.exists(f"{HOME}/EPIC_ros2/install/setup.bash"),
       "~/EPIC_ros2 (nur RViz-Wiedergabe: traj_utils/quadrotor_msgs)", "", False)
 
 print("\nCloudCompare (Wolke dort öffnen):")
-try:
-    from core import mesh as mesh_mod
-    cc = mesh_mod.find_cloudcompare()
-except Exception:  # noqa: BLE001
-    cc = None
-zeile(bool(cc), f"CloudCompare{': ' + ' '.join(cc) if cc else ''}",
-      "./installieren.sh --cloudcompare", False)
+cc = installation.cloudcompare_da() if installation else bool(
+    shutil.which("CloudCompare") or shutil.which("cloudcompare"))
+zeile(cc, "CloudCompare", "./installieren.sh --cloudcompare", False)
 
 print("\nTests (optional):")
 zeile(bool(shutil.which("xvfb-run")), "xvfb-run (GUI-Tests ohne Bildschirm)",
       "sudo apt install xvfb", False)
+
+if installation:
+    # Was die App daraus macht: fehlende Teile sperren ihre Befehle (grau, mit
+    # „mit ./installieren.sh nachrüsten“ im Tooltip).
+    print("\nIn der App (Werkzeuge → Installierte Teile prüfen):")
+    for teil, vorhanden in installation.erkennen().items():
+        print(f"  [{'OK  ' if vorhanden else 'fehlt'}] {installation.TEILE[teil]}")
 
 print()
 if ergebnis["pflicht"]:
