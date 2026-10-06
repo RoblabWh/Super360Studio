@@ -1101,6 +1101,13 @@
    "schaltbar": false
   },
   {
+   "pfad": "&Werkzeuge",
+   "schluessel": "teile_pruefen",
+   "text": "Installierte Teile prüfen",
+   "kuerzel": "",
+   "schaltbar": false
+  },
+  {
    "pfad": "&Hilfe",
    "schluessel": "about",
    "text": "Über Super360 Studio",
@@ -1414,6 +1421,11 @@
    "braucht": [],
    "frei_bei_busy": false,
    "tooltip": ""
+  },
+  "teile_pruefen": {
+   "braucht": null,
+   "frei_bei_busy": false,
+   "tooltip": "Neu nachsehen, was installiert ist (etwa nach ./installieren.sh), und\ndie Befehle danach freigeben."
   },
   "about": {
    "braucht": null,
@@ -2713,7 +2725,8 @@
   "hauptpunkt_titel": "Die Zwischenüberschriften im Unterblock Hauptpunkt heißen „RGB“ und „Thermal“ (vorher „RGB-Optik — Hauptpunkt“, „Thermal-Optik — Hauptpunkt“; B14).",
   "fw6_messen": "FW6 (P6): der Knopf Messen über der 3D-Ansicht ist ein ui.bausteine.aktionsknopf der Aktion measure (CloudView.messen_folgt): ohne Wolke gesperrt, Tooltip und Haken wie die Aktion, ein Klick löst sie aus; das Signal messen_angefordert entfällt.",
   "fw6_umbruch": "FW6 (Lena 2026-10-04, „Umbrechen lassen“): Haken (bausteine.haken, aktionshaken), Aktionsknöpfe und die Köpfe der Unterblöcke brechen ihren Text um, wenn die Leiste schmaler ist als er (ui.bausteine._Umbruch, heightForWidth); Wortlaut und Startbreite 467 bleiben. An der Untergrenze (unter xvfb 276 px) mit allen Abschnitten offen gibt es keine waagerechte Scrollleiste mehr.",
-  "fw6_seitenleiste": "FW6 (P8 H5, H6): die Leiste lässt sich nur bis zur Untergrenze ziehen, nicht auf 0 px (setCollapsible(1, False)); der Haken Ansicht ▸ Seitenleiste steht nach dem Start richtig (isHidden statt isVisible vor show())."
+  "fw6_seitenleiste": "FW6 (P8 H5, H6): die Leiste lässt sich nur bis zur Untergrenze ziehen, nicht auf 0 px (setCollapsible(1, False)); der Haken Ansicht ▸ Seitenleiste steht nach dem Start richtig (isHidden statt isVisible vor show()).",
+  "nachruestbare_teile": "Befehle, die ein nachrüstbares Teil brauchen (core.installation.TEILE: ros, maeander, colmap, splat, cloudcompare), nennen es in ui.menubar unter braucht; fehlt es, sind sie grau mit „Nicht installiert: <Teil> – mit ./installieren.sh nachrüsten.“ im Tooltip, die RViz-Wiedergabe ebenso ohne ros. Der Schnappschuss läuft wie alle Werkzeuge mit SUPER360_TEILE=alle (basis.wurzel_setzen); braucht nennt hier darum nur die Zustände der Sitzung. Werkzeuge ▸ Installierte Teile prüfen (teile_pruefen) erkennt neu und ist nie gesperrt."
  },
  "tooltips": {
   "aenderungen": [

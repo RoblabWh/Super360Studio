@@ -69,6 +69,10 @@ VORHER_ORDNER = os.path.join(WERKZEUG_ORDNER, "vorher")
 ARBEIT_WURZEL = "/tmp/super360_modtests/umbau"
 VORHER_TAG = "vor-umbau"
 ELTERN_VARIABLE = "SUPER360_UMBAU_ORDNER"
+#: Legt fest, welche nachrüstbaren Teile die App für installiert hält
+#: (core.installation). Die Werkzeuge rechnen mit allen, unabhängig vom
+#: Rechner; ein Aufrufer kann sie vorher anders setzen.
+TEILE_VARIABLE = "SUPER360_TEILE"
 #: So lange wartet :func:`qt_app_schliessen` auf das Zurücksetzen von Xvfb;
 #: gemessen sind 10 bis 25 ms nach dem Ende des letzten Clients.
 XVFB_RUECKSETZEN_S = 0.5
@@ -98,8 +102,9 @@ def wurzel_setzen(pfad: str | None = None) -> str:
     """Legt fest, von wo ``core`` und ``ui`` kommen — vor deren erstem Import.
 
     Setzt außerdem ``SUPER360_CACHE_ROOT`` auf einen leeren Cache im
-    Arbeitsordner und wechselt in die Wurzel (die Selbsttests der Module
-    erwarten das). Relative Pfade aus der Kommandozeile vorher absolut machen.
+    Arbeitsordner, ``SUPER360_TEILE`` auf ``alle``, sofern nicht gesetzt, und
+    wechselt in die Wurzel (die Selbsttests der Module erwarten das).
+    Relative Pfade aus der Kommandozeile vorher absolut machen.
     """
     global _wurzel
     w = os.path.abspath(pfad or ARBEITSBAUM)
@@ -124,6 +129,7 @@ def wurzel_setzen(pfad: str | None = None) -> str:
     if WERKZEUG_ORDNER not in sys.path:
         sys.path.append(WERKZEUG_ORDNER)
     cache_wurzel()
+    os.environ.setdefault(TEILE_VARIABLE, "alle")
     os.chdir(w)
     return w
 

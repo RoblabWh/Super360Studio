@@ -4,185 +4,196 @@
 
 ## Vor dem ersten Start
 
-Getestet auf **Ubuntu 22.04** mit dem System-Python **3.10** und einem
-Grafiktreiber mit OpenGL ≥ 3.2 (die 3D-Ansicht ist VTK). Was davon da ist,
-prüft ein Skript und sagt zu jedem fehlenden Teil den Befehl:
+Dieser Branch ist für **Ubuntu 24.04** mit dem System-Python **3.12** und ROS 2
+**Jazzy**; dazu ein Grafiktreiber mit OpenGL ≥ 3.2 (die 3D-Ansicht ist VTK).
+Für Ubuntu 22.04 gibt es den Branch `Ubuntu-22.04`.
+
+Eingerichtet wird mit einem Skript im Repo-Ordner:
 
 ```bash
-python3 scripts/pruefe_installation.py
+./installieren.sh
 ```
+
+Es sieht zuerst per `git fetch` nach einem neuen Stand, zeigt die neuen Commits
+und holt sie nach Rückfrage mit `git pull --ff-only` — bei lokalen Änderungen
+nicht, dann sagt es warum. Danach zeigt es, was schon da ist, und fragt, was
+dazukommen soll; die App selbst ist immer dabei. Fehlende apt-Pakete
+installiert es mit `sudo`, das es selbst aufruft, nachdem es die Liste gezeigt
+hat; alles andere landet ohne sudo im Home, die Python-Pakete der App in der
+venv `~/.venvs/super360` (Ubuntu 24.04 sperrt `pip install --user`, PEP 668).
+Was schon da ist, überspringt es, ein zweiter Aufruf rüstet also nach und
+bringt dabei den Stand auf neu. Am Ende läuft `scripts/pruefe_installation.py`.
+Auf Ubuntu 22.04 bietet es statt weiterzumachen den Wechsel auf den passenden
+Branch an.
+
+Ohne Rückfragen (holt dabei auch einen neuen Stand, `--kein-update` lässt das aus):
+
+```bash
+./installieren.sh --alles --ja        # einzeln: --ros --colmap --splat --cloudcompare --starter
+```
+
+`requirements.txt` nennt nur Untergrenzen (und OpenCV < 5), das Skript holt
+also die neuesten passenden Pakete. Mit `--getestete-versionen` nimmt es
+stattdessen die aus `docker/ubuntu-24.04/constraints.txt` — den Stand, mit dem
+die Numerik-Proben bitgleich zu 22.04 rechnen und den auch das Docker-Image
+hat. Mit den neuesten weichen einzelne Werte in den letzten Stellen ab.
 
 Was man braucht, hängt davon ab, was man machen will:
 
-| Teil | wofür | Pflicht? |
-|---|---|---|
-| PyQt5, VTK (apt) + Python-Pakete (pip) | App starten, Projekte öffnen, ansehen, messen, exportieren | **ja** |
-| PointCloudMerger (Nachbar-Repo) | Mäander-Einfärbung aus dem DJI-Flug | für Mäander |
-| Interpreter mit `pycolmap` | neue COLMAP-Rekonstruktion eines Mäanderfluges | nur ohne fertiges Modell |
-| ROS 2 Humble + Livox-Treiber + FAST_LIO_ROS2 | **Karte berechnen** aus einem Rosbag | nur dafür |
-| EPIC_ros2 | RViz-Wiedergabe (`traj_utils`/`quadrotor_msgs`) | nur dafür |
-| Interpreter mit torch + gsplat, NVIDIA-GPU | Einfärben per Gaussian Splat | nur dafür |
+| Teil | wofür | Schalter | Pflicht? |
+|---|---|---|---|
+| PyQt5, VTK (apt) + Python-Pakete (venv `~/.venvs/super360`) | App starten, Projekte öffnen, ansehen, messen, exportieren | immer | **ja** |
+| ROS 2 Jazzy + Livox-SDK2 + livox_ros_driver2 + FAST_LIO_ROS2 | **Karte berechnen** aus einem Rosbag, RViz-Wiedergabe | `--ros` | nur dafür |
+| Interpreter mit `pycolmap` (`~/.venvs/colmap`) | neue COLMAP-Rekonstruktion eines Mäanderfluges | `--colmap` | nur ohne fertiges Modell |
+| PointCloudMerger (Nachbar-Repo) | Mäander-Einfärbung aus dem DJI-Flug | von Hand | für Mäander |
+| Interpreter mit torch + gsplat (`~/.venvs/splat`), NVIDIA-GPU | Einfärben per Gaussian Splat | `--splat` | nur dafür |
+| CloudCompare (apt) | Wolke in CloudCompare öffnen | `--cloudcompare` | nein |
+| Eintrag im Anwendungsmenü | Start ohne Terminal | `--starter` | nein |
+| EPIC_ros2 | RViz-Wiedergabe der Drohnen-Bags (`traj_utils`/`quadrotor_msgs`) | von Hand | nur dafür |
 
 Ein fertiges Projekt (z. B. ein exportierter Ordner) lässt sich also mit den
 Pflichtteilen allein öffnen, ansehen, messen, einfärben aus der Mäander-Ebene
 und exportieren — ROS braucht es nur zum Berechnen der Karte.
 
-### 1. Pflicht: GUI und Python-Pakete
+Nachsehen, ohne etwas zu ändern (nennt zu jedem fehlenden Teil den Befehl):
 
 ```bash
-sudo apt install python3-pip python3-pyqt5 python3-pyqt5.qtopengl python3-vtk9
-pip install --user -r requirements.txt
+~/.venvs/super360/bin/python scripts/pruefe_installation.py
 ```
 
-PyQt5 und VTK bewusst aus **apt** (getestet: PyQt5 5.15.6, VTK 9.1.0) — die
-pip-Wheels von VTK bringen eigene Qt-Bindungen mit und vertragen sich damit
-nicht zuverlässig. `requirements.txt` enthält den Rest (numpy, scipy,
-opencv-python, open3d, rosbags 0.10, Pillow, laspy, pyproj, pyqtdarktheme)
-mit den getesteten Versionen als Kommentar. Fehlt `pyqtdarktheme`, startet die
-App im Standard-Look.
+### Von Hand
 
-**Ubuntu 24.04** (System-Python 3.12, PyQt5 5.15.10, VTK 9.1.0 aus apt): Dort
-sperrt PEP 668 `pip install --user` ins System-Python. Die Pakete kommen
-deshalb in eine venv, die PyQt5 und VTK aus apt mitsieht:
+Was das Skript tut, als Referenz für einen einzelnen Schritt oder ein anderes
+System.
+
+**App.** PyQt5 und VTK bewusst aus **apt** (getestet: PyQt5 5.15.10, VTK
+9.1.0) — die pip-Wheels von VTK bringen eigene Qt-Bindungen mit und vertragen
+sich damit nicht zuverlässig. `requirements.txt` enthält den Rest (numpy,
+scipy, opencv-python, open3d, rosbags 0.10, Pillow, laspy, pyproj,
+pyqtdarktheme, pyopencl) mit den getesteten Versionen als Kommentar. Die
+Pakete kommen in eine venv, die PyQt5 und VTK aus apt mitsieht:
 
 ```bash
 sudo apt install python3-venv python3-pyqt5 python3-pyqt5.qtopengl python3-pyqt5.qtsvg \
-                 python3-vtk9 libusb-1.0-0
+                 python3-vtk9 libgomp1 libusb-1.0-0 ocl-icd-libopencl1
 python3 -m venv --system-site-packages ~/.venvs/super360
 ~/.venvs/super360/bin/pip install -r requirements.txt
 ~/.venvs/super360/bin/pip install --ignore-requires-python pyqtdarktheme==2.1.0
 ```
 
-`pyqtdarktheme` 2.1.0 verlangt laut Metadaten Python < 3.12, läuft aber
-unverändert (reines Python); `requirements.txt` lässt es unter 3.12 deshalb aus,
-die zweite pip-Zeile holt es nach. `python3-pyqt5.qtsvg` braucht qdarktheme,
-`libusb-1.0-0` braucht open3d ab 0.20 (sonst scheitert `import open3d`); auf
-einem Desktop-24.04 sind beide meist schon da. `opencv-python` bringt eigene
-Qt-Plugins mit; wer cv2 vor der QApplication lädt (eigene Skripte), nimmt
-besser `opencv-python-headless`, die App braucht kein highgui.
-`./run_gui.sh` nimmt die venv
-`~/.venvs/super360` von selbst, wenn es sie gibt (anderer Ort:
-`SUPER360_PYTHON=/pfad/zu/python3`); `python3 app.py` und die Skripte brauchen
-deren `python3` oder ein `source ~/.venvs/super360/bin/activate`. Ein
-fertiges Image samt Funktionstest liegt unter `docker/ubuntu-24.04/`
-(`basis.Dockerfile`, `pruefe_app.sh`).
+Mit den getesteten Versionen kommt an beide pip-Zeilen
+`-c docker/ubuntu-24.04/constraints.txt`. `pyqtdarktheme` 2.1.0 verlangt laut
+Metadaten Python < 3.12, läuft aber unverändert (reines Python);
+`requirements.txt` lässt es unter 3.12 deshalb aus, die zweite pip-Zeile holt
+es nach. Fehlt es, startet die App im Standard-Look. `python3-pyqt5.qtsvg`
+braucht qdarktheme, `libusb-1.0-0` braucht open3d ab 0.20 (sonst scheitert
+`import open3d`). `opencv-python` bringt eigene Qt-Plugins mit; wer cv2 vor der
+QApplication lädt (eigene Skripte), nimmt besser `opencv-python-headless`, die
+App braucht kein highgui. `./run_gui.sh` nimmt die venv `~/.venvs/super360` von
+selbst (anderer Ort: `SUPER360_PYTHON=/pfad/zu/python3`); `python3 app.py` und
+die Skripte brauchen deren `python3` oder ein `source
+~/.venvs/super360/bin/activate`.
 
-### 2. Mäander-Einfärbung
+**Mäander-Einfärbung.** Gesucht wird unter `~/PointCloudMerger` und neben
+diesem Repo. Temperaturen aus den Thermalbildern brauchen **kein** DJI-SDK (s.
+„Temperaturen“). Liegt im Projekt noch kein COLMAP-Modell des Fluges, rechnet
+die App eins — dafür braucht es einen Interpreter mit `pycolmap`, getrennt vom
+Python der App (`--colmap`); die Wheels gibt es für 3.12 in denselben Versionen
+wie unter 22.04:
 
 ```bash
 git clone git@github.com:LenaKremer98/PointCloudMerger.git ~/PointCloudMerger
-sudo apt install libimage-exiftool-perl        # optional: Geotags schneller
-```
-
-Gesucht wird unter `~/PointCloudMerger` und neben diesem Repo. Temperaturen aus
-den Thermalbildern brauchen **kein** DJI-SDK (s. „Temperaturen“).
-
-Liegt im Projekt noch kein COLMAP-Modell des Fluges, rechnet die App eins — dafür
-braucht es einen Interpreter mit `pycolmap`, getrennt vom System-Python:
-
-```bash
-python3 -m venv ~/.venvs/colmap
-~/.venvs/colmap/bin/pip install pycolmap        # getestet: 4.0.4
-```
-
-Unter **Ubuntu 24.04** (Python 3.12) dasselbe; `python3-venv` muss da sein,
-und die Wheels gibt es für 3.12 in denselben Versionen wie unter 22.04:
-
-```bash
-sudo apt install python3-venv libimage-exiftool-perl
+sudo apt install python3-venv libimage-exiftool-perl   # exiftool: Geotags schneller
 python3 -m venv ~/.venvs/colmap
 ~/.venvs/colmap/bin/pip install pycolmap==4.0.4 numpy==1.26.4 pillow==12.2.0
 ```
 
 Liegt die venv woanders, zeigt `SUPER360_COLMAP_PYTHON` auf ihren Interpreter.
-Als Image (auf `super360-u2404-basis`, venv unter `/opt/venvs/colmap`, die
-Variable ist gesetzt) samt Funktionstest auf der Kopie
-eines Cache-Projekts — das Projekt und die Bilder bleiben unberührt:
+
+**Karte berechnen (FAST-LIO2).** Welche ROS-Distribution da ist, erkennt die
+App selbst (`core/ros_umgebung.py`: ein gesourctes `ROS_DISTRO`, sonst
+`/opt/ros/*/setup.bash`, Jazzy vor Humble). Sie erwartet die Workspaces unter
+`~/ws_livox` und `~/fastlio2_ws` und sourct sie selbst — vor dem Start der App
+muss nichts gesourct werden. Liegen sie woanders, zeigt `SUPER360_ROS_WS` auf
+ihren Elternordner. Das Skript klont die Fremd-Repos auf den Ständen, mit denen
+die Referenzkarten entstanden sind (Livox-SDK2 `6a94015`, livox_ros_driver2
+`6b9356c`, FAST_LIO_ROS2 `18418bc`), und legt das Livox-SDK2 ohne sudo nach
+`~/Livox-SDK2/install`; ein SDK unter `/usr/local` nimmt es, wenn schon eins da
+ist. Kurzfassung von Hand:
 
 ```bash
-docker build -f docker/ubuntu-24.04/colmap.Dockerfile -t super360-u2404-colmap:latest docker/ubuntu-24.04
-docker run --rm --user "$(id -u):$(id -g)" \
-    -v "$PWD":/super360:ro -v ~/PointCloudMerger:/home/super360/PointCloudMerger:ro \
-    -v <projekt>:/projekt:ro -v <bilder>:/bilder:ro -v /tmp/maeander:/ziel \
-    super360-u2404-colmap:latest \
-    bash docker/ubuntu-24.04/pruefe_maeander.sh --modus neu /projekt /bilder /ziel
-```
-
-`--modus modell` färbt nur mit Modell und Lage des Projekts, `ausrichten`
-behält das COLMAP-Modell, `neu` rechnet alles ab den Fotos. Das Skript vergleicht
-mit dem Projekt: Lage je Kamera in Metern und Grad, Anteil und Farben der Ebenen.
-
-### 3. Karte berechnen (FAST-LIO2)
-
-Nur dafür braucht es ROS 2: **Humble** auf Ubuntu 22.04, **Jazzy** auf
-Ubuntu 24.04. Welche da ist, erkennt die App selbst (`core/ros_umgebung.py`:
-ein gesourctes `ROS_DISTRO`, sonst `/opt/ros/*/setup.bash`). Sie erwartet die
-Workspaces unter `~/ws_livox` und `~/fastlio2_ws` und sourct sie selbst — vor
-dem Start der App muss nichts gesourct werden. Kurzfassung für 22.04 (Details
-in den READMEs der Repos, Unterschiede für 24.04 darunter):
-
-```bash
-# ROS 2 Humble (https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)
-sudo apt install ros-humble-desktop ros-humble-pcl-ros libpcl-dev libeigen3-dev \
+# ROS 2 Jazzy (https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)
+sudo apt install ros-jazzy-ros-base ros-jazzy-rosbag2-storage-default-plugins \
+                 ros-jazzy-rviz2 ros-jazzy-mavros-msgs ros-jazzy-pcl-ros \
+                 libpcl-dev libeigen3-dev libapr1-dev libpython3-dev \
                  python3-colcon-common-extensions
 
-# Livox-SDK2
+# Livox-SDK2; gcc 13 braucht -include cstdint (das SDK nutzt uint8_t ohne #include)
 git clone https://github.com/Livox-SDK/Livox-SDK2.git ~/Livox-SDK2
-cd ~/Livox-SDK2 && mkdir -p build && cd build && cmake .. && make -j && sudo make install
+cd ~/Livox-SDK2 && mkdir -p build && cd build \
+    && cmake .. -DCMAKE_CXX_FLAGS="-include cstdint" && make -j && sudo make install
 
-# livox_ros_driver2 (liefert den Nachrichtentyp CustomMsg der Mid-360)
+# livox_ros_driver2 (liefert den Nachrichtentyp CustomMsg der Mid-360);
+# "humble" wählt nur den CMake-Zweig, den es auch unter Jazzy gibt
 mkdir -p ~/ws_livox/src
 git clone https://github.com/Livox-SDK/livox_ros_driver2.git ~/ws_livox/src/livox_ros_driver2
-cd ~/ws_livox/src/livox_ros_driver2 && source /opt/ros/humble/setup.bash && ./build.sh humble
+cd ~/ws_livox/src/livox_ros_driver2 && source /opt/ros/jazzy/setup.bash && ./build.sh humble
 
 # FAST_LIO_ROS2 mit der Konfiguration aus diesem Repo
 mkdir -p ~/fastlio2_ws/src
 git clone --recursive https://github.com/Ericsii/FAST_LIO_ROS2.git ~/fastlio2_ws/src/FAST_LIO_ROS2
 cp config/fastlio/whs_dense.yaml ~/fastlio2_ws/src/FAST_LIO_ROS2/config/
-cd ~/fastlio2_ws && source /opt/ros/humble/setup.bash \
+cd ~/fastlio2_ws && source /opt/ros/jazzy/setup.bash \
     && source ~/ws_livox/install/setup.bash && colcon build
 ```
 
-**Ubuntu 24.04 (Jazzy)** — dieselben Schritte mit `jazzy` statt `humble` in
-den Pfaden und drei Unterschieden:
-
-- Pakete: `ros-jazzy-ros-base ros-jazzy-rviz2 ros-jazzy-mavros-msgs
-  ros-jazzy-pcl-ros ros-jazzy-rosbag2-storage-default-plugins libapr1-dev
-  libpython3-dev` zusätzlich zu `libpcl-dev libeigen3-dev
-  python3-colcon-common-extensions` (Jazzy schreibt neue Bags als mcap, die
-  Drohnen-Bags sind sqlite3; das Plugin dafür muss da sein).
-- Livox-SDK2 baut mit gcc 13 nur mit `cmake .. -DCMAKE_CXX_FLAGS="-include cstdint"`
-  (`sdk_core/comm/define.h` nutzt `std::uint8_t` ohne `#include <cstdint>`).
-- livox_ros_driver2: `./build.sh humble` auch unter Jazzy — das Argument wählt
-  nur den CMake-Zweig mit `rosidl_get_typesupport_target`, den es in Jazzy gibt.
-
-Fertig gebaut steht das in `docker/ubuntu-24.04/ros.Dockerfile` (auf der
-App-Basis); den Funktionstest macht
-`docker/ubuntu-24.04/pruefe_karte.sh <bag> <ausgabe> [<referenz-recording>]`.
-Liegen die Workspaces nicht im Home, zeigt `SUPER360_ROS_WS` auf ihren
-Elternordner (im Image `/opt/super360/ros`).
+Das sqlite3-Plugin steht ausdrücklich da: Jazzy schreibt neue Bags als mcap,
+die Drohnen-Bags sind sqlite3.
 
 **`whs_dense.yaml` gehört nicht zu FAST_LIO_ROS2** — es ist die eigene
 Konfiguration für die Super-Drohne (jeder Rohpunkt, volle Scans, Lidar-IMU-
 Extrinsik der Mid-360) und liegt deshalb unter `config/fastlio/` in diesem Repo.
 Ohne sie schlägt „Karte berechnen“ fehl. Nach einer Änderung neu bauen, der
-Workspace ist ohne `--symlink-install` gebaut.
+Workspace ist ohne `--symlink-install` gebaut; `./installieren.sh --ros` merkt
+eine geänderte `whs_dense.yaml` und baut neu.
 
 Optional für die RViz-Wiedergabe: [EPIC](https://github.com/Robotics-STAR-Lab/EPIC)
 als `~/EPIC_ros2` bauen — ohne dessen Nachrichtentypen bricht `ros2 bag play`
 bei den Drohnen-Bags ab.
 
-### 4. Tests (optional)
+**Gaussian Splat.** Eigener Interpreter unter `~/.venvs/splat` mit torch 2.8.0
+(cu128) und gsplat 1.5.3, aus den Quellen gebaut für sm_86, sm_89 und sm_120
+(s. „Gaussian Splat → Voraussetzungen“). Das CUDA 12.8 dafür holt das Skript ohne
+sudo aus NVIDIAs Archiven nach `~/.venvs/splat/cuda`; der NVIDIA-Treiber muss
+CUDA 12.8 können (ab Version 570). Unter Python 3.12 legt `python3 -m venv` kein
+setuptools mehr an, der Bau ohne Isolation braucht es aber:
+
+```bash
+sudo apt install python3-venv python3-dev build-essential
+python3 -m venv ~/.venvs/splat
+~/.venvs/splat/bin/pip install --upgrade pip setuptools wheel
+~/.venvs/splat/bin/pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+~/.venvs/splat/bin/pip install numpy==2.2.6 pillow==12.3.0 ninja jaxtyping rich packaging
+# CUDA 12.8 (nvcc, cudart, cccl, nvtx, profiler_api) nach ~/.venvs/splat/cuda, dann:
+TORCH_CUDA_ARCH_LIST="8.6;8.9;12.0" CUDA_HOME=~/.venvs/splat/cuda PATH=~/.venvs/splat/cuda/bin:$PATH \
+  ~/.venvs/splat/bin/pip install --no-build-isolation --no-deps --no-binary gsplat gsplat==1.5.3
+```
+
+**Tests (optional).**
 
 ```bash
 sudo apt install xvfb
+source ~/.venvs/super360/bin/activate
 xvfb-run -a python3 scripts/test_cloud_view_steuerung.py
 python3 -m core.meander        # jedes Modul in core/ und ui/ hat einen Selbsttest
 ```
 
-Unter Ubuntu 24.04 dasselbe mit dem `python3` der venv. Ohne eigene
-Installation im Docker-Image (Bags und Cache werden nur lesend eingebunden,
-Ausgaben landen unter `--aus`):
+### Im Docker-Image
+
+Alles oben gibt es auch fertig als Images unter `docker/ubuntu-24.04/`, samt
+Funktionstest; Bags, Cache und Bilder werden nur lesend eingebunden, Ausgaben
+landen unter `--aus` bzw. dem angegebenen Ordner. Die Basis hat die App, die
+anderen bauen darauf auf (`super360-u2404-basis`, `-ros`, `-colmap`, `-splat`):
 
 ```bash
 docker build -f docker/ubuntu-24.04/basis.Dockerfile -t super360-u2404-basis:latest .
@@ -199,6 +210,32 @@ des Umbaus stehen in `scripts/umbau/erwartet_umbau.json` und
 (anderer Ort des Bags: `--gpu-bag DIR`). Ohne die abgelegten Werte
 `scripts/umbau/vorher/numerik_*.npz` entfällt der Numerik-Vergleich ebenso.
 Am Ende steht `pruefe_app: alle Schritte bestanden`.
+
+Karte berechnen (Workspaces unter `/opt/super360/ros`, `SUPER360_ROS_WS` ist
+gesetzt) mit Vergleich gegen ein Referenz-Recording:
+
+```bash
+docker build -f docker/ubuntu-24.04/ros.Dockerfile -t super360-u2404-ros:latest .
+docker/ubuntu-24.04/pruefe_karte.sh <bag> <ausgabe> [<referenz-recording>]
+```
+
+Mäander (venv unter `/opt/venvs/colmap`, `SUPER360_COLMAP_PYTHON` ist gesetzt)
+auf der Kopie eines Cache-Projekts — das Projekt und die Bilder bleiben
+unberührt:
+
+```bash
+docker build -f docker/ubuntu-24.04/colmap.Dockerfile -t super360-u2404-colmap:latest docker/ubuntu-24.04
+docker run --rm --user "$(id -u):$(id -g)" \
+    -v "$PWD":/super360:ro -v ~/PointCloudMerger:/home/super360/PointCloudMerger:ro \
+    -v <projekt>:/projekt:ro -v <bilder>:/bilder:ro -v /tmp/maeander:/ziel \
+    super360-u2404-colmap:latest \
+    bash docker/ubuntu-24.04/pruefe_maeander.sh --modus neu /projekt /bilder /ziel
+```
+
+`--modus modell` färbt nur mit Modell und Lage des Projekts, `ausrichten`
+behält das COLMAP-Modell, `neu` rechnet alles ab den Fotos. Das Skript vergleicht
+mit dem Projekt: Lage je Kamera in Metern und Grad, Anteil und Farben der Ebenen.
+Gaussian Splat steht unter „Gaussian Splat → Voraussetzungen“.
 
 ## Start
 
@@ -228,7 +265,11 @@ bleibt.
 Während ein Schritt läuft (Karte, Einfärben, Ausrichten …), sind die übrigen
 Befehle grau; ihr Tooltip endet dann mit „Gesperrt, solange ein Schritt läuft.“
 Auch sonst nennt der Tooltip eines grauen Knopfes oder Menüeintrags, was fehlt,
-etwa „Erst ein Rosbag öffnen.“ Abgebrochen wird über den Knopf in der Statusleiste.
+etwa „Erst ein Rosbag öffnen.“ Fehlt ein Bestandteil auf dem Rechner (etwa ROS
+für „Karte berechnen“ oder der Splat-Interpreter), sind dessen Befehle ebenfalls
+grau, mit dem Hinweis „mit ./installieren.sh nachrüsten“; danach erkennt
+**Werkzeuge → Installierte Teile prüfen** sie ohne Neustart. Abgebrochen wird über
+den Knopf in der Statusleiste.
 
 Das Menü **Ansicht** führt Farbe, Hintergrund, Bereich (die Reiter 3D-Karte,
 360°-Video, GPS, Protokoll) und Kantenbetonung (EDL); Hintergrund und
@@ -777,11 +818,12 @@ Ein Interpreter mit torch und gsplat, gesucht unter `SUPER360_SPLAT_PYTHON`,
 was fehlt. Die Prüfung rechnet einen echten gsplat-Kernel: gsplat ist für bestimmte
 Kartenarchitekturen gebaut, und ein Bau nur für eine RTX 50xx (sm_120) bricht auf
 einer RTX 3060 Ti (sm_86) erst im Training mit „no kernel image is available“ ab.
-Teilen sich Rechner die venv, für alle bauen (ein Bau für sm_86 läuft auch auf sm_89,
-etwa einer RTX 4090 Laptop, nicht aber auf sm_120):
+Teilen sich Rechner die venv, für alle bauen (`./installieren.sh --splat` baut für
+sm_86, sm_89 und sm_120; ein Bau nur für sm_86 läuft auch auf sm_89, etwa einer
+RTX 4090 Laptop, nicht aber auf sm_120):
 
 ```bash
-TORCH_CUDA_ARCH_LIST="8.6;12.0" CUDA_HOME=~/.venvs/splat/cuda PATH=~/.venvs/splat/cuda/bin:$PATH \
+TORCH_CUDA_ARCH_LIST="8.6;8.9;12.0" CUDA_HOME=~/.venvs/splat/cuda PATH=~/.venvs/splat/cuda/bin:$PATH \
   ~/.venvs/splat/bin/pip install --no-build-isolation --no-deps --force-reinstall \
   --no-binary gsplat gsplat==1.5.3        # rund 15 Minuten
 ```

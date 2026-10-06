@@ -1,13 +1,15 @@
 """Wiedergabe (RViz) (Mixin des Hauptfensters).
 
 Schreibt am Hauptfenster: _btn_rviz_replay, _btn_rviz_start, _btn_rviz_stop,
-_lbl_rviz, _rviz_text, _rviz_timer, _rviz_worker.
+_lbl_rviz, _rviz_player, _rviz_text, _rviz_timer, _rviz_worker.
 """
 from __future__ import annotations
 
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from core.rviz_player import RvizPlayer
+from ui import menubar as menubar_mod
 from ui.bausteine import knopfzeile
 from ui.jobs import Worker
 
@@ -49,9 +51,27 @@ class WiedergabeMixin:
             "Läuft" if playing else ("RViz offen — Bag durchgelaufen"
                                      if open_ else "Gestoppt"))
         has_bag = self._bag is not None
-        self._actions["rviz_start"].setEnabled(has_bag and not playing and not self._busy)
+        ros = self._installiert["ros"]
+        self._actions["rviz_start"].setEnabled(ros and has_bag and not playing
+                                               and not self._busy)
         self._actions["rviz_stop"].setEnabled(open_ or playing)
         self._actions["rviz_replay"].setEnabled(open_ or playing)
+        # Ohne ROS läuft nie etwas; alle drei nennen dann, was fehlt.
+        gruende = [] if ros else [menubar_mod.grund_installation(("ros",))]
+        for key in _RVIZ_BEFEHLE:
+            self._actions[key].setToolTip(menubar_mod.tooltip(menubar_mod.BEFEHLE[key],
+                                                              gruende))
+
+    def _rviz_ros_neu(self) -> None:
+        """ROS ist seit dem Start dazugekommen: den Player neu anlegen.
+
+        Er merkt sich beim Anlegen, welche Setups es gibt. Ohne ROS war die
+        Wiedergabe gesperrt, der alte Player hat also nichts gestartet.
+        """
+        if self._rviz_worker is not None or self._rviz_player.rviz_running() \
+                or self._rviz_player.is_playing():
+            return
+        self._rviz_player = RvizPlayer(log_cb=self.rvizLog.emit)
 
     def _rviz_job(self, text: str, fn, eigener: bool = False) -> None:
         """RvizPlayer-Aufruf im Worker (start/replay brauchen ggf. reindex).

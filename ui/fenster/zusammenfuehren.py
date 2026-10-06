@@ -23,6 +23,7 @@ from core.merge import lage_aus_reglern
 from core.project import Project
 from core.recording import lade_mit_hinweis
 
+from ui import menubar as menubar_mod
 from ui.bausteine import (
     _wrappable, aktionshaken, knopfzeile, reglergruppe, still_setzen,
 )
@@ -143,6 +144,15 @@ class ZusammenfuehrenMixin:
             project_b = Project(path)
         except RuntimeError as exc:
             self._show_error("Zusammenführen", str(exc))
+            return
+        if not project_b.has_recording() and not self._installiert["ros"]:
+            QMessageBox.information(
+                self, "Karte fehlt",
+                f"Für '{os.path.basename(path)}' ist noch keine Karte berechnet, und "
+                "ohne FAST-LIO lässt sie sich hier nicht berechnen.\n\n"
+                + menubar_mod.grund_installation(("ros",)))
+            self._log(f"Zusammenführen abgebrochen: '{os.path.basename(path)}' hat keine "
+                      "berechnete Karte, und FAST-LIO ist nicht installiert.")
             return
         if not project_b.has_recording():
             try:

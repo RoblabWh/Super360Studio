@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
 
 from core.bag_reader import BagInfo, ThreadLocalBag
 from core.gemeinsam import write_json_atomic
+from core import installation as installation_mod
 from core.kalibrierung import default_calib as _default_calib
 from core import project as project_mod
 from core.project import Project
@@ -171,6 +172,9 @@ class MainWindow(GrundgeruestMixin,
         self._mesh_laeuft = False
         self._mesh_timer = einmal_timer(self, 1500)
         self._overlay_dialogs: list[_ImageDialog] = []
+        # Was an nachrüstbaren Teilen da ist (ROS, Pipeline, Splat …), einmal
+        # beim Start; „Installierte Teile prüfen“ sieht neu nach
+        self._installiert: dict = installation_mod.erkennen()
         self.rvizLog.connect(self._log)
         self._rviz_player = RvizPlayer(log_cb=self.rvizLog.emit)
         try:

@@ -36,12 +36,14 @@ _PANO_SCRIPT = os.path.join(_PKG, "scripts", "pano_publisher.py")
 
 # Nur /opt/ros reicht nicht: der Bag enthaelt livox_ros_driver2/CustomMsg sowie
 # traj_utils/quadrotor_msgs aus EPIC. Ohne diese Typen bricht `ros2 bag play` ab.
-# Die ROS-Distribution (Humble oder Jazzy) erkennt core.ros_umgebung.
-DEFAULT_SETUPS = (
-    ros_umgebung.setup_bash() or "",
-    os.path.join(ros_umgebung.workspace("ws_livox"), "install", "setup.bash"),
-    os.path.join(ros_umgebung.workspace("EPIC_ros2"), "install", "setup.bash"),
-)
+# Die ROS-Distribution (Humble oder Jazzy) erkennt core.ros_umgebung, erst beim
+# Anlegen des Players: ist ROS seit dem Start dazugekommen, legt die GUI ihn neu an.
+def standard_setups() -> tuple[str, ...]:
+    return (
+        ros_umgebung.setup_bash() or "",
+        os.path.join(ros_umgebung.workspace("ws_livox"), "install", "setup.bash"),
+        os.path.join(ros_umgebung.workspace("EPIC_ros2"), "install", "setup.bash"),
+    )
 
 
 class RvizPlayerError(RuntimeError):
@@ -50,11 +52,13 @@ class RvizPlayerError(RuntimeError):
 
 class RvizPlayer:
     def __init__(self, rviz_config: str = DEFAULT_RVIZ_CONFIG,
-                 setups: tuple[str, ...] = DEFAULT_SETUPS,
+                 setups: tuple[str, ...] | None = None,
                  log_cb: Optional[Callable[[str], None]] = None,
                  pano: bool = True) -> None:
         self.pano = bool(pano)
         self.rviz_config = str(rviz_config)
+        if setups is None:
+            setups = standard_setups()
         self.setups = tuple(s for s in setups if os.path.isfile(s))
         self._log_cb = log_cb
         self._rviz: Optional[subprocess.Popen] = None

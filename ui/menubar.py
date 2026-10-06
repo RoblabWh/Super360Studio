@@ -22,6 +22,8 @@ from PyQt5 import QtWidgets
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QKeySequence
 
+from core import installation
+
 
 def fill_radio_menu(menu: QtWidgets.QMenu, win, eintraege, handler,
                     aktuell=None) -> dict:
@@ -58,6 +60,14 @@ GRUENDE = {
     "fusion": "Braucht eine Farbebene der 360°-Kamera und eine des Mäanderfluges.",
 }
 GRUND_BESCHAEFTIGT = "Gesperrt, solange ein Schritt läuft."
+#: ``braucht`` darf auch die Teile aus ``core.installation.TEILE`` nennen.
+#: Fehlt eines, ist das der einzige Grund, auch waehrend eines Schritts.
+NICHT_INSTALLIERT = "Nicht installiert: {} – mit ./installieren.sh nachrüsten."
+
+
+def grund_installation(teile) -> str:
+    """Der Satz fuer die fehlenden ``teile`` (Schluessel aus TEILE)."""
+    return NICHT_INSTALLIERT.format(", ".join(installation.TEILE[t] for t in teile))
 
 
 class Menue(NamedTuple):
@@ -76,7 +86,8 @@ class Befehl(NamedTuple):
 
     ``braucht``: None = wird hier nie geschaltet (bleibt frei oder hat eine
     eigene Freigabe), () = nur waehrend eines laufenden Schritts gesperrt,
-    sonst die Namen aus :data:`GRUENDE`, die alle gelten muessen.
+    sonst die Namen aus :data:`GRUENDE` und die noetigen Teile aus
+    ``core.installation.TEILE``, die alle gelten muessen.
     ``signal``: "triggered" ruft den Handler ohne Argument, "toggled" mit
     dem neuen Hakenzustand. ``knopf``: kuerzerer Text am Knopf, sonst ``text``.
     """
@@ -107,6 +118,8 @@ _M_RVIZ = _M_WERKZEUGE + ("RViz-Wiedergabe",)
 _M_HILFE = ("&Hilfe",)
 
 _KARTE = ("bag", "rec", "calib")   # Bag, Karte und Kamerakalibrierung
+# Karte und Flug, die Pipeline und ein COLMAP-Modell oder pycolmap dafuer
+_MAEANDER = ("rec", "flug", "maeander", "colmap")
 
 # In Menuefolge; ein Menue steht vor seinem ersten Eintrag.
 _TABELLE = (
@@ -140,18 +153,18 @@ _TABELLE = (
            "Georeferenziert, sofern das GPS brauchbar war.",
            braucht=("world",), knopf="LAS speichern …"),
     Befehl("cloud_cc", "Punktwolke in CloudCompare öffnen", "_on_cloud_cloudcompare",
-           _M_DATEI, braucht=("world",)),
+           _M_DATEI, braucht=("world", "cloudcompare")),
     Befehl("mesh_cc", "Mesh in CloudCompare öffnen", "_on_mesh_cloudcompare", _M_DATEI, "",
            "Dreiecksnetz mit den Farben der angezeigten Ebene; gespeichert im\n"
            "Projektordner unter mesh/. Einstellungen im Abschnitt Mesh.",
-           braucht=("world",)),
+           braucht=("world", "cloudcompare")),
     Befehl("screenshot", "3D-Ansicht als Bild speichern …", "_on_screenshot", _M_DATEI,
            "Ctrl+P", braucht=None),
     Befehl("quit", "Beenden", "close", _M_DATEI, "Ctrl+Q", braucht=None, trenner=True),
 
     Menue(_M_ABLAUF),
     Befehl("fastlio", "Karte berechnen (FAST-LIO2)", "_on_fastlio_clicked", _M_ABLAUF, "F5",
-           braucht=("bag",), knopf="Karte berechnen"),
+           braucht=("bag", "ros"), knopf="Karte berechnen"),
     Menue(_M_KALIB, trenner=True),
     Befehl("autocal", "Automatisch kalibrieren (grob)", "_on_autocal_clicked", _M_KALIB, "",
            "Sucht die Kamera-Extrinsik über die Foto-Konsistenz.", braucht=_KARTE),
@@ -184,43 +197,43 @@ _TABELLE = (
            _M_MAEANDER, "",
            "Alles hintereinander: Ausrichten, Optik einmessen, Feinausrichten,\n"
            "Einfärben mit Sichtprüfung. Rund sechs Minuten.",
-           braucht=("rec", "flug")),
+           braucht=_MAEANDER),
     Befehl("meander_align", "Ausrichten", "_on_meander_align", _M_MAEANDER, "",
            "Grob per Kreuzkorrelation über den Gierwinkel, fein über den\n"
            "Höhenunterschied zum Rastermodell der Wolke. Kein ICP — das würde\n"
            "an Gebäudekanten verkippen und die Lotrechte zerstören.",
-           braucht=("rec", "flug")),
+           braucht=_MAEANDER),
     Befehl("meander_optik", "Optik einmessen", "_on_meander_einmessen", _M_MAEANDER, "",
            "Höhe über den Laser-Entfernungsmesser der Drohne, RGB-Brennweite\n"
            "über die Farbkonsistenz der Bilder, Thermalkamera (Brennweite,\n"
            "Verzeichnung, Schielwinkel) gegen das RGB-Bild desselben Auslösers.\n"
            "Rund eine Minute. Läuft nach dem ersten Ausrichten von selbst.",
-           braucht=("lage",)),
+           braucht=("lage", "maeander")),
     Befehl("meander_fein", "Feinausrichten", "_on_meander_fein", _M_MAEANDER, "",
            "Fotomodell auf die Karte legen: Neigung und Höhe über die\n"
            "Oberfläche, Versatz in der Ebene über die Kanten. Gegengeprüft über\n"
            "die Farbkonsistenz — was nicht hilft, wird nicht übernommen.",
-           braucht=("lage",)),
+           braucht=("lage", "maeander")),
     Befehl("meander_fenster", "Im Fenster justieren …", "_on_meander_fenster", _M_MAEANDER,
            "",
            "Eigenes Fenster: Karte und Flug übereinander, live verschieben,\n"
            "mit Farbvorschau. Das Hauptfenster bleibt unberührt.",
-           braucht=("lage",)),
+           braucht=("lage", "maeander")),
     Befehl("meander_run", "Einfärben", "_on_meander_run", _M_MAEANDER, "F7",
            "Punktwolke aus den Bildern eines Kartierungsfluges einfärben.",
-           braucht=("rec", "flug")),
+           braucht=_MAEANDER),
     Menue(_M_SPLAT),
     Befehl("splat_pruefen", "GPU und Interpreter prüfen", "_on_splat_pruefen", _M_SPLAT),
     Befehl("splat_meander", "Mäanderflug per Splat einfärben", "_on_splat_maeander",
            _M_SPLAT, "",
            "Farben aus allen Bildern des Mäanderfluges zugleich lernen (GPU).",
-           braucht=("rec", "flug")),
+           braucht=_MAEANDER + ("splat",)),
     Befehl("splat_onboard", "360°-Kamera per Splat einfärben", "_on_splat_onboard",
            _M_SPLAT, "",
            "Ein Splat aus den Frames der 360°-Kamera (GPU). Nimmt die Extrinsik aus\n"
            "dem Abschnitt Kamera-Kalibrierung, Helligkeitsfenster und Himmelssaum\n"
            "aus dem Abschnitt Einfärbung (360°-Kamera).",
-           braucht=_KARTE),
+           braucht=_KARTE + ("splat",)),
     Befehl("fusion", "Fusionieren (ohne Splat)", "_on_fusion", _M_SPLAT, "",
            "Onboard-Farben an den Mäander angleichen und nach Flächenlage mischen:\n"
            "Dächer und Boden aus dem Mäander, Fassaden aus der 360°-Kamera.",
@@ -230,7 +243,7 @@ _TABELLE = (
            "Ein Splat aus beiden Flügen (GPU). Die Farbe steht im Mäander, jedes\n"
            "Onboard-Bild bekommt seine eigene Farbmatrix. Schritte: beide Felder zusammen.\n"
            "Liegt eine Fusion (ohne Splat) vor, startet die Farbmatrix dort.",
-           braucht=_KARTE + ("flug",)),
+           braucht=_KARTE + ("flug", "maeander", "colmap", "splat")),
 
     Menue(_M_ANSICHT),
     Menue(_M_ANSICHT + ("Farbe",), "menu_farbquelle"),
@@ -268,6 +281,11 @@ _TABELLE = (
            "Leert die RViz-Anzeige und spielt den Bag von vorn ab.", braucht=None),
     Befehl("settings_reset", "Einstellungen auf Vorgabe", "_on_settings_reset",
            _M_WERKZEUGE, trenner=True),
+    Befehl("teile_pruefen", "Installierte Teile prüfen", "_on_teile_pruefen", _M_WERKZEUGE,
+           "",
+           "Neu nachsehen, was installiert ist (etwa nach ./installieren.sh), und\n"
+           "die Befehle danach freigeben.",
+           braucht=None),
 
     Menue(_M_HILFE),
     Befehl("about", "Über Super360 Studio", "_on_about", _M_HILFE, braucht=None),
@@ -331,7 +349,8 @@ def baue(win) -> dict:
     return actions
 
 
-def _tooltip(befehl: Befehl, gruende: list) -> str:
+def tooltip(befehl: Befehl, gruende: list) -> str:
+    """Tooltip der Tabelle, darunter die Gruende, aus denen der Befehl gesperrt ist."""
     if not gruende:
         return befehl.tooltip
     grund = " ".join(gruende)
@@ -339,10 +358,11 @@ def _tooltip(befehl: Befehl, gruende: list) -> str:
 
 
 def schalte(actions: dict, zustand: dict, busy: bool) -> None:
-    """Aktionen nach ``zustand`` ({Name aus GRUENDE: bool}) freigeben.
+    """Aktionen nach ``zustand`` ({Name aus GRUENDE oder TEILE: bool}) freigeben.
 
-    Waehrend eines Schritts (``busy``) ist jeder Befehl mit ``braucht`` gesperrt,
-    ausser er ist ``frei_bei_busy``. Ein gesperrter Befehl traegt den Grund
+    Fehlt ein Teil, das der Befehl braucht, ist er gesperrt und nennt nur das.
+    Sonst ist waehrend eines Schritts (``busy``) jeder Befehl mit ``braucht``
+    gesperrt, ausser er ist ``frei_bei_busy``. Ein gesperrter Befehl traegt den Grund
     unter seinem Tooltip; frei bekommt er den Tooltip der Tabelle zurueck. Der
     StatusTip bleibt immer der Tooltip der Tabelle. Befehle mit ``braucht``
     None und Schluessel, die in ``actions`` fehlen, bleiben unberuehrt.
@@ -351,7 +371,10 @@ def schalte(actions: dict, zustand: dict, busy: bool) -> None:
         act = actions.get(key)
         if act is None or b.braucht is None:
             continue
-        if busy and not b.frei_bei_busy:
+        fehlt = [t for t in b.braucht if t in installation.TEILE and not zustand.get(t)]
+        if fehlt:
+            gruende = [grund_installation(fehlt)]
+        elif busy and not b.frei_bei_busy:
             gruende = [GRUND_BESCHAEFTIGT]
         else:
             gruende = []
@@ -359,7 +382,7 @@ def schalte(actions: dict, zustand: dict, busy: bool) -> None:
                 if not zustand.get(name) and GRUENDE[name] not in gruende:
                     gruende.append(GRUENDE[name])
         act.setEnabled(not gruende)
-        act.setToolTip(_tooltip(b, gruende))
+        act.setToolTip(tooltip(b, gruende))
 
 
 if __name__ == "__main__":
@@ -382,7 +405,7 @@ if __name__ == "__main__":
            "measure", "rviz_start", "rviz_stop", "about"}
     NEU = {"merge_auto", "merge_icp", "blaumaske", "meander_auto", "meander_align",
            "meander_optik", "meander_fein", "meander_fenster", "splat_pruefen",
-           "rviz_replay"}
+           "rviz_replay", "teile_pruefen"}
     KUERZEL = {"open": "Ctrl+O", "open_project": "Ctrl+Shift+P", "merge": "Ctrl+Shift+O",
                "project_export": "Ctrl+Shift+E", "project_import": "Ctrl+I",
                "export_ply": "Ctrl+E", "screenshot": "Ctrl+P", "quit": "Ctrl+Q",
@@ -390,11 +413,22 @@ if __name__ == "__main__":
                "fastlio": "F5", "colorize": "F6", "meander_run": "F7", "measure": "M"}
     NIE = {"quit", "about", "reset_cam", "cut_reset", "sidebar", "expand_all",
            "collapse_all", "screenshot", "edl", "preview", "rviz_start", "rviz_stop",
-           "rviz_replay"}
+           "rviz_replay", "teile_pruefen"}
     NUR_BUSY = {"open", "open_project", "project_import", "splat_pruefen",
                 "extrinsic_reset", "settings_reset"}
 
-    assert len(ALT) == 37 and len(NEU) == 10 and len(KUERZEL) == 15
+    # Was fehlt, wenn ein Teil nicht installiert ist
+    TEIL_BEFEHLE = {
+        "ros": {"fastlio"},
+        "maeander": {"meander_auto", "meander_align", "meander_optik", "meander_fein",
+                     "meander_fenster", "meander_run", "splat_meander", "splat_gemeinsam"},
+        "colmap": {"meander_auto", "meander_align", "meander_run", "splat_meander",
+                   "splat_gemeinsam"},
+        "splat": {"splat_meander", "splat_onboard", "splat_gemeinsam"},
+        "cloudcompare": {"cloud_cc", "mesh_cc"},
+    }
+
+    assert len(ALT) == 37 and len(NEU) == 11 and len(KUERZEL) == 15
     assert set(BEFEHLE) == ALT | NEU, sorted(set(BEFEHLE) ^ (ALT | NEU))
     assert len(_TABELLE) - len(BEFEHLE) == len({m.pfad for m in _TABELLE
                                                 if isinstance(m, Menue)})
@@ -407,11 +441,15 @@ if __name__ == "__main__":
                                                              "preview", "edl"}
     assert {k for k, b in BEFEHLE.items() if b.signal != "triggered"} == {"edl"}
     assert BEFEHLE["edl"].signal == "toggled"
-    assert set(BEFEHLE["meander_run"].braucht) == {"rec", "flug"}
+    assert set(BEFEHLE["meander_run"].braucht) == {"rec", "flug", "maeander", "colmap"}
+    assert set(TEIL_BEFEHLE) == set(installation.TEILE)
+    assert not set(GRUENDE) & set(installation.TEILE)
+    for teil, keys in TEIL_BEFEHLE.items():
+        assert {k for k, b in BEFEHLE.items() if teil in (b.braucht or ())} == keys, teil
     for k in ("merge_auto", "merge_icp", "merge_apply", "merge_reset"):
         assert set(BEFEHLE[k].braucht) == {"rec", "zweitflug"}, k
     for b in BEFEHLE.values():
-        assert set(b.braucht or ()) <= set(GRUENDE), b.schluessel
+        assert set(b.braucht or ()) <= set(GRUENDE) | set(installation.TEILE), b.schluessel
         assert b.signal in ("triggered", "toggled"), b.schluessel
         assert b.signal == "triggered" or b.schaltbar, b.schluessel
         assert not re.search(r"Abschnitt \d", b.tooltip), b.schluessel
@@ -538,7 +576,7 @@ if __name__ == "__main__":
     assert not win.fehler, win.fehler
 
     tip_vorher = {k: actions[k].toolTip() for k in BEFEHLE}
-    alles = {name: True for name in GRUENDE}
+    alles = {name: True for name in list(GRUENDE) + list(installation.TEILE)}
     geschaltet = [k for k, b in BEFEHLE.items() if b.braucht is not None]
 
     # laufender Schritt: nur frei_bei_busy und die nie geschalteten bleiben frei
@@ -573,7 +611,7 @@ if __name__ == "__main__":
                 assert act.isEnabled() and act.toolTip() == tip_vorher[key], (name, key)
             assert act.statusTip() == b.tooltip, (name, key)
         schalte(actions, alles, busy=False)
-    schalte(actions, {}, busy=False)
+    schalte(actions, {t: True for t in installation.TEILE}, busy=False)
     tip = actions["meander_run"].toolTip()
     assert tip == (BEFEHLE["meander_run"].tooltip + "\n\n" + GRUENDE["rec"] + " "
                    + GRUENDE["flug"]), tip
@@ -583,5 +621,37 @@ if __name__ == "__main__":
     schalte(actions, alles, busy=False)
     assert {k: actions[k].toolTip() for k in BEFEHLE} == tip_vorher
 
+    # je Teil: fehlt es, sind genau seine Befehle grau und nennen nur das,
+    # auch waehrend eines Schritts; ist es da, sind sie frei
+    for teil, keys in TEIL_BEFEHLE.items():
+        satz = (f"Nicht installiert: {installation.TEILE[teil]} – "
+                "mit ./installieren.sh nachrüsten.")
+        assert grund_installation((teil,)) == satz
+        for busy in (False, True):
+            schalte(actions, dict(alles, **{teil: False}), busy=busy)
+            for key in geschaltet:
+                b, act = BEFEHLE[key], actions[key]
+                if key in keys:
+                    assert not act.isEnabled(), (teil, key)
+                    assert act.toolTip() == tooltip(b, [satz]), (teil, key, act.toolTip())
+                elif busy and not b.frei_bei_busy:
+                    assert act.toolTip().endswith(GRUND_BESCHAEFTIGT), (teil, key)
+                else:
+                    assert act.isEnabled() and act.toolTip() == tip_vorher[key], (teil, key)
+        schalte(actions, alles, busy=False)
+        assert all(actions[k].isEnabled() for k in keys), teil
+    # mehrere Teile fehlen: ein Satz, die Teile in der Folge von braucht;
+    # die Gruende der Lage treten dahinter zurueck
+    schalte(actions, {}, busy=False)
+    assert actions["splat_gemeinsam"].toolTip() == tooltip(
+        BEFEHLE["splat_gemeinsam"], [grund_installation(("maeander", "colmap", "splat"))])
+    assert actions["fastlio"].toolTip() == tooltip(BEFEHLE["fastlio"],
+                                                   [grund_installation(("ros",))])
+    assert actions["autocal"].toolTip().endswith(GRUENDE["bag"] + " " + GRUENDE["rec"]
+                                                 + " " + GRUENDE["calib"])
+    schalte(actions, alles, busy=False)
+    assert {k: actions[k].toolTip() for k in BEFEHLE} == tip_vorher
+
     print(f"menubar SELFTEST OK: {len(BEFEHLE)} Befehle ({len(ALT)} bisherige, "
-          f"{len(NEU)} neue), {len(KUERZEL)} Kürzel, {len(alle_menues)} Menüs")
+          f"{len(NEU)} neue), {len(KUERZEL)} Kürzel, {len(alle_menues)} Menüs, "
+          f"{len(TEIL_BEFEHLE)} nachrüstbare Teile")

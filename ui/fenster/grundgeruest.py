@@ -1,10 +1,11 @@
 """Grundgerüst: Protokoll, Freigabe, Arbeiter (Mixin des Hauptfensters).
 
-Schreibt am Hauptfenster: _auto_kette, _autotest_failed, _busy, _retired,
-_worker.
+Schreibt am Hauptfenster: _auto_kette, _autotest_failed, _busy, _installiert,
+_retired, _worker.
 """
 from __future__ import annotations
 
+import os
 import time
 import traceback
 from typing import Callable
@@ -12,6 +13,7 @@ from typing import Callable
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QMessageBox, QPushButton
 
+from core import installation as installation_mod
 from ui import menubar as menubar_mod
 from ui.bausteine import aktionsknopf
 from ui.jobs import Worker
@@ -59,6 +61,7 @@ class GrundgeruestMixin:
             "thermal": lage and self._hat_thermal(),
             "zweitflug": self._merge_rec is not None,
             "fusion": self._fusion_quellen() is not None,
+            **self._freigabe_teile(),
         }
         # Die Knöpfe der Seitenleiste folgen ihren Aktionen.
         menubar_mod.schalte(self._actions, zustand, busy)
@@ -71,6 +74,39 @@ class GrundgeruestMixin:
             if busy and not can_cancel else "")
         # Starten der RViz-Wiedergabe hängt am laufenden Schritt
         self._refresh_rviz_state()
+
+    def _freigabe_teile(self) -> dict:
+        """Die installierten Teile, wie die Befehlstabelle sie prüft.
+
+        Ohne pycolmap genügt ein COLMAP-Modell im Arbeitsordner des Mäanders.
+        Ob es eins gibt, zeigt erst der gewählte Flug samt Projekt; bis dahin
+        nennt der Tooltip, was davor fehlt.
+        """
+        teile = dict(self._installiert)
+        if not teile["colmap"]:
+            if self._meander_dir and self._project is not None:
+                from core import meander as meander_mod
+                # nicht über meander_work_dir(): das legte den Ordner an
+                teile["colmap"] = meander_mod.hat_modell(
+                    os.path.join(self._project.dir, "meander"))
+            else:
+                teile["colmap"] = True
+        return teile
+
+    def _on_teile_pruefen(self) -> None:
+        """Neu erkennen, was installiert ist, und die Befehle danach freigeben."""
+        vorher = self._installiert
+        self._installiert = installation_mod.erkennen()
+        if self._installiert["ros"] and not vorher["ros"]:
+            self._rviz_ros_neu()
+        da = [installation_mod.TEILE[t] for t, ja in self._installiert.items() if ja]
+        fehlt = [t for t, ja in self._installiert.items() if not ja]
+        text = "Installiert: " + (", ".join(da) or "keines der nachrüstbaren Teile") + "."
+        if fehlt:
+            text += "\n\n" + menubar_mod.grund_installation(fehlt)
+        self._log(text.replace("\n\n", " "))
+        self._update_enabled()
+        QMessageBox.information(self, "Installierte Teile prüfen", text)
 
     def _set_busy(self, busy: bool, text: str | None = None) -> None:
         self._busy = busy
