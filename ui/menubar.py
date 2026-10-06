@@ -152,12 +152,6 @@ _TABELLE = (
     Befehl("export_las", "Punktwolke als LAS speichern …", "_on_export_las", _M_DATEI, "",
            "Georeferenziert, sofern das GPS brauchbar war.",
            braucht=("world",), knopf="LAS speichern …"),
-    Befehl("cloud_cc", "Punktwolke in CloudCompare öffnen", "_on_cloud_cloudcompare",
-           _M_DATEI, braucht=("world", "cloudcompare")),
-    Befehl("mesh_cc", "Mesh in CloudCompare öffnen", "_on_mesh_cloudcompare", _M_DATEI, "",
-           "Dreiecksnetz mit den Farben der angezeigten Ebene; gespeichert im\n"
-           "Projektordner unter mesh/. Einstellungen im Abschnitt Mesh.",
-           braucht=("world", "cloudcompare")),
     Befehl("screenshot", "3D-Ansicht als Bild speichern …", "_on_screenshot", _M_DATEI,
            "Ctrl+P", braucht=None),
     Befehl("quit", "Beenden", "close", _M_DATEI, "Ctrl+Q", braucht=None, trenner=True),
@@ -397,7 +391,7 @@ if __name__ == "__main__":
     # Was die Leiste schon immer hatte und was dazukommt; die Kuerzel sind
     # eingeuebt und duerfen nicht wandern.
     ALT = {"open", "open_project", "merge", "meander", "project_export", "project_import",
-           "export_ply", "export_las", "mesh_cc", "cloud_cc", "screenshot", "quit",
+           "export_ply", "export_las", "screenshot", "quit",
            "autocal", "overlay", "extrinsic_reset", "merge_reset", "settings_reset",
            "edl", "reset_cam", "cut_reset", "preview", "sidebar", "expand_all",
            "collapse_all", "fastlio", "exploration", "colorize", "meander_run",
@@ -425,10 +419,9 @@ if __name__ == "__main__":
         "colmap": {"meander_auto", "meander_align", "meander_run", "splat_meander",
                    "splat_gemeinsam"},
         "splat": {"splat_meander", "splat_onboard", "splat_gemeinsam"},
-        "cloudcompare": {"cloud_cc", "mesh_cc"},
     }
 
-    assert len(ALT) == 37 and len(NEU) == 11 and len(KUERZEL) == 15
+    assert len(ALT) == 35 and len(NEU) == 11 and len(KUERZEL) == 15
     assert set(BEFEHLE) == ALT | NEU, sorted(set(BEFEHLE) ^ (ALT | NEU))
     assert len(_TABELLE) - len(BEFEHLE) == len({m.pfad for m in _TABELLE
                                                 if isinstance(m, Menue)})

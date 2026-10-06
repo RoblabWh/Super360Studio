@@ -35,7 +35,6 @@ TEILE = {
     "maeander": "Mäander-Pipeline (PointCloudMerger)",
     "colmap": "pycolmap für ein neues COLMAP-Modell",
     "splat": "Splat-Interpreter (torch und gsplat)",
-    "cloudcompare": "CloudCompare",
 }
 
 #: Was ``core.fastlio_runner`` (Karte berechnen) nacheinander sourct; die
@@ -44,13 +43,6 @@ ROS_SETUPS = (
     "/opt/ros/humble/setup.bash",
     os.path.expanduser("~/ws_livox/install/setup.bash"),
     os.path.expanduser("~/fastlio2_ws/install/setup.bash"),
-)
-
-#: Wie ``core.mesh.find_cloudcompare`` sucht: Programme im PATH, das Flatpak
-CLOUDCOMPARE_PROGRAMME = ("CloudCompare", "cloudcompare.CloudCompare", "cloudcompare")
-CLOUDCOMPARE_FLATPAK = (
-    os.path.expanduser("~/.local/share/flatpak/app/org.cloudcompare.CloudCompare"),
-    "/var/lib/flatpak/app/org.cloudcompare.CloudCompare",
 )
 
 
@@ -105,15 +97,6 @@ def splat_da(kandidaten=splat_mod.PYTHON_KANDIDATEN) -> bool:
     return any(hat_pakete(p, "torch", "gsplat") for p in kandidaten if p)
 
 
-def cloudcompare_da(programme=CLOUDCOMPARE_PROGRAMME,
-                    flatpak=CLOUDCOMPARE_FLATPAK) -> bool:
-    if os.environ.get("SUPER360_CLOUDCOMPARE", "").strip():
-        return True
-    if any(shutil.which(p) for p in programme):
-        return True
-    return bool(shutil.which("flatpak")) and any(os.path.isdir(p) for p in flatpak)
-
-
 def festgelegt(wert: str) -> dict:
     """Ergebnis aus dem Wert von :data:`VARIABLE`."""
     wert = wert.strip()
@@ -140,7 +123,6 @@ def erkennen() -> dict:
         "maeander": wurzel is not None,
         "colmap": colmap_da(wurzel),
         "splat": splat_da(),
-        "cloudcompare": cloudcompare_da(),
     }
 
 
@@ -188,43 +170,18 @@ if __name__ == "__main__":
     # der eigene Interpreter fragt seinen Importpfad
     assert hat_pakete(sys.executable, "json") and not hat_pakete(sys.executable, "gibt_es_nicht_42")
 
-    # CloudCompare: eigener Befehl, Programm im PATH, Flatpak-Ordner
-    alt = {k: os.environ.get(k) for k in ("SUPER360_CLOUDCOMPARE", "PATH", VARIABLE)}
-    try:
-        os.environ.pop("SUPER360_CLOUDCOMPARE", None)
-        bin_ = os.path.join(OUT, "bin")
-        os.makedirs(bin_)
-        os.environ["PATH"] = bin_
-        flatpak_app = os.path.join(OUT, "flatpak", "app", "org.cloudcompare.CloudCompare")
-        assert not cloudcompare_da(flatpak=(flatpak_app,))
-        os.makedirs(flatpak_app)
-        assert not cloudcompare_da(flatpak=(flatpak_app,)), "ohne flatpak im PATH"
-        for name in ("flatpak", "CloudCompare"):
-            p = datei("bin", name)
-            os.chmod(p, 0o755)
-            assert cloudcompare_da(flatpak=(flatpak_app,)), name
-            os.remove(p)
-        assert not cloudcompare_da(flatpak=(flatpak_app,))
-        os.environ["SUPER360_CLOUDCOMPARE"] = "meinCC --x"
-        assert cloudcompare_da(flatpak=())
-    finally:
-        for k, v in alt.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-
     # festlegen über die Umgebung
     assert festgelegt("alle") == {t: True for t in TEILE}
     assert festgelegt(" keine ") == {t: False for t in TEILE}
     assert festgelegt("ros, splat") == {"ros": True, "maeander": False, "colmap": False,
-                                        "splat": True, "cloudcompare": False}
+                                        "splat": True}
     try:
         festgelegt("ros,rviz")
     except ValueError as exc:
         assert "rviz" in str(exc) and VARIABLE in str(exc), exc
     else:
         raise AssertionError("unbekanntes Teil nicht abgewiesen")
+    alt = os.environ.get(VARIABLE)
     try:
         for wert, soll in (("alle", True), ("keine", False)):
             os.environ[VARIABLE] = wert
@@ -232,10 +189,10 @@ if __name__ == "__main__":
         os.environ[VARIABLE] = "  "
         assert set(erkennen()) == set(TEILE)    # leer heißt: auf dem Rechner nachsehen
     finally:
-        if alt[VARIABLE] is None:
+        if alt is None:
             os.environ.pop(VARIABLE, None)
         else:
-            os.environ[VARIABLE] = alt[VARIABLE]
+            os.environ[VARIABLE] = alt
     t0 = time.perf_counter()
     echt = erkennen()
     dauer = time.perf_counter() - t0

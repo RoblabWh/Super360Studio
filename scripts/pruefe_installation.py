@@ -129,11 +129,6 @@ if os.path.exists("/opt/ros/humble/setup.bash"):
 zeile(os.path.exists(f"{HOME}/EPIC_ros2/install/setup.bash"),
       "~/EPIC_ros2 (nur RViz-Wiedergabe: traj_utils/quadrotor_msgs)", "", False)
 
-print("\nCloudCompare (Wolke dort öffnen):")
-cc = installation.cloudcompare_da() if installation else bool(
-    shutil.which("CloudCompare") or shutil.which("cloudcompare"))
-zeile(cc, "CloudCompare", "./installieren.sh --cloudcompare", False)
-
 print("\nTests (optional):")
 zeile(bool(shutil.which("xvfb-run")), "xvfb-run (GUI-Tests ohne Bildschirm)",
       "sudo apt install xvfb", False)

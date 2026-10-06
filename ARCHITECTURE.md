@@ -19,7 +19,7 @@ Super360Studio/
     __init__.py
     gemeinsam.py         # Kleinhelfer aller core-Module (atomares JSON, Abbruch, Fortschritt, Grau …)
     kalibrierung.py      # welche Kamera-Kalibrierung gilt: CALIB_CANDIDATES, default_calib
-    installation.py      # welche Teile installiert sind (ROS, Mäander, COLMAP, Splat, CloudCompare)
+    installation.py      # welche Teile installiert sind (ROS, Mäander, COLMAP, Splat)
     bag_reader.py        # rosbags-basiert (kein ROS-Sourcing nötig), ThreadLocalBag
     recording.py         # Datenformat der FAST-LIO-Aufzeichnung, Kippkorrektur
     fastlio_runner.py    # Subprozess-Orchestrierung fast_lio + bag play + Recorder
@@ -36,7 +36,7 @@ Super360Studio/
     temperatur.py        # Temperaturen aus den R-JPEGs der DJI-Thermalkamera
     splat.py             # Einfärben über ein Gaussian Splat auf den Ankern der Karte
     fusion.py            # Onboard an Mäander angleichen und nach Flächenlage mischen
-    mesh.py              # Dreiecksnetz aus der Punktwolke, Farben je Ebene, CloudCompare
+    mesh.py              # Dreiecksnetz aus der Punktwolke, Farben je Ebene
     exploration.py       # Explorationsgrad: beobachteter Anteil des Zielgebiets
     project.py           # Session/Cache-Verwaltung pro Bag
     bundle.py            # Projekt als Ordner exportieren und an Ort und Stelle öffnen
@@ -1198,8 +1198,8 @@ Einstellung `sections`, samt den einklappbaren Unterblöcken.
 | einfaerbung | 5 · Einfärbung (360°-Kamera) | offen | einfaerbung | Helligkeit von/bis, Frames je Scan, Himmelssaum, Linse, Linsenrand; Haken `Blaulicht filtern` blendet den Unterblock Blaulicht ein (mit `Blaumaske zeigen`); `Einfärben` |
 | maeander | 6 · Mäander-Einfärbung | zu | maeander, maeander_justage | Flug wählen, Thermal-Haken, `Automatisch: ausrichten bis zur Farbe`, `Ausrichten` \| `Optik einmessen`, `Feinausrichten` \| `Einfärben`, Sichtbarkeits-Haken, `Im Fenster justieren …`, Lagetext; einklappbarer Unterblock Hauptpunkt |
 | splat | 7 · Gaussian Splat und Fusion | zu | splat | `GPU und Interpreter prüfen`, gemeinsame Parameter; Unterblöcke Mäanderflug, 360°-Kamera, Beide gemeinsam (`Fusionieren (ohne Splat)`, `Beide in einem Splat einfärben`) |
-| mesh | 8 · Mesh | zu | mesh | Mesh-Raster, Detail (Tiefe), Ränder kürzen, Hybrid, `Mesh in CloudCompare öffnen` |
-| export | 9 · Export | offen | export | `PLY/PCD speichern …`, `LAS speichern …`, Statuszeile Georeferenz (`_lbl_georef`), `Punktwolke in CloudCompare öffnen`, `Projekt exportieren …` |
+| mesh | 8 · Mesh | zu | mesh | Mesh-Raster, Detail (Tiefe), Ränder kürzen, Hybrid |
+| export | 9 · Export | offen | export | `PLY/PCD speichern …`, `LAS speichern …`, Statuszeile Georeferenz (`_lbl_georef`), `Projekt exportieren …` |
 | anzeige | Anzeige | offen | anzeige | Nur eingefärbte Punkte, Anzeige-Voxel, Hintergrund, Kantenbetonung (EDL), Flugbahn zeigen |
 | wiedergabe | Wiedergabe (RViz) | zu | wiedergabe | `Starten` \| `Beenden` \| `Wiederholen`, Zustand |
 
@@ -1219,7 +1219,7 @@ Explorationsgrad neu berechnen, RViz-Wiedergabe ▸, Einstellungen auf Vorgabe,
 Installierte Teile prüfen) · **Hilfe**. 15 Kürzel (u. a. Ctrl+O, F5, F6, F7, M, R,
 Ctrl+B).
 
-`BEFEHLE` beschreibt jeden der 48 Befehle an einer Stelle (`Befehl`: schluessel,
+`BEFEHLE` beschreibt jeden der 46 Befehle an einer Stelle (`Befehl`: schluessel,
 text, handler, menue, kuerzel, tooltip, braucht, frei_bei_busy, schaltbar, signal,
 knopf, trenner). `baue(win)` legt Menü und Aktionen an, bevor die Seitenleiste
 entsteht, und scheitert laut, wenn dem Fenster ein Handler fehlt. Knöpfe der
@@ -1234,10 +1234,9 @@ Befehl nennt im Tooltip, was fehlt (`GRUENDE`), während eines Schritts
 `braucht` nennt außerdem die nachrüstbaren Teile aus `core.installation.TEILE`:
 `ros` (Karte berechnen), `maeander` (alle Mäanderbefehle, Mäander- und
 Gemeinsam-Splat), `colmap` (Ausrichten, Automatisch, Einfärben, Mäander- und
-Gemeinsam-Splat), `splat` (die drei Splat-Befehle), `cloudcompare` (Punktwolke und
-Mesh in CloudCompare). Fehlt eins, ist der Befehl grau, und der Tooltip nennt nur
-`grund_installation(…)`: „Nicht installiert: <Teil> – mit ./installieren.sh
-nachrüsten.“, auch während eines Schritts. Abschnitte und Knöpfe bleiben sichtbar.
+Gemeinsam-Splat), `splat` (die drei Splat-Befehle). Fehlt eins, ist der Befehl
+grau, und der Tooltip nennt nur `grund_installation(…)`: „Nicht installiert:
+<Teil> – mit ./installieren.sh nachrüsten.“, auch während eines Schritts. Abschnitte und Knöpfe bleiben sichtbar.
 Das Fenster erkennt die Teile einmal in `__init__` (`_installiert`), Werkzeuge ▸
 Installierte Teile prüfen (`_on_teile_pruefen`) erkennt neu. `_freigabe_teile`
 lässt `colmap` gelten, solange kein Flug samt Projekt gewählt ist oder im
@@ -1402,13 +1401,12 @@ wird gestartet, rund 1 ms). `TEILE` = {Schlüssel: Name in der Oberfläche}.
 
 ```python
 VARIABLE = "SUPER360_TEILE"   # "alle", "keine" oder "ros,splat": legt das Ergebnis fest
-def erkennen() -> dict         # {"ros", "maeander", "colmap", "splat", "cloudcompare": bool}
+def erkennen() -> dict         # {"ros", "maeander", "colmap", "splat": bool}
 # ros:          ROS_SETUPS alle da (/opt/ros/humble, ~/ws_livox, ~/fastlio2_ws, je install/setup.bash)
 # maeander:     colorize_pipeline/ in einem von meander.PIPELINE_CANDIDATES
 # colmap:       Pipeline da und ein Interpreter aus colorize_pipeline.sfm._KANDIDATEN
 #               mit pycolmap (eigener: find_spec, sonst <prefix>/lib/python3*/*-packages)
 # splat:        ein Interpreter aus splat.PYTHON_KANDIDATEN mit torch und gsplat
-# cloudcompare: SUPER360_CLOUDCOMPARE, ein Programm im PATH oder das Flatpak-Verzeichnis
 ```
 
 Ob ein Interpreter wirklich rechnet, prüfen erst „GPU und Interpreter prüfen“

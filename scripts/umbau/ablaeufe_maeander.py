@@ -87,10 +87,6 @@ class _Vorschau:
         return _farben(len(punkte), self._stubs.treffer)
 
 
-class _Netz:
-    _kurz = "StubNetz"
-
-
 def _farben(n: int, anteil: float, temperatur: bool = False) -> tuple:
     rgb = np.empty((n, 3), dtype=np.uint8)
     rgb[:] = (np.arange(n) % 251)[:, None]
@@ -192,11 +188,7 @@ class Stubs:
                  lambda geom, werte: np.linspace(0.0, 255.0, len(geom["vertices"]),
                                                  dtype=np.float32),
                  "mesh.vertex_scalar"),
-                (mesh_mod.rest_maske, self._rest_maske, "mesh.rest_maske"),
-                (mesh_mod.write_mesh, self._write_mesh, "mesh.write_mesh"),
-                (mesh_mod.to_open3d, lambda geom, rgb=None: _Netz(), "mesh.to_open3d"),
-                (mesh_mod.open_in_cloudcompare, lambda paths: ["cloudcompare", *paths],
-                 "mesh.open_in_cloudcompare")):
+                (mesh_mod.rest_maske, self._rest_maske, "mesh.rest_maske")):
             self.s.ersetze(objekt, ersatz=ersatz, name=name)
 
     def _fehler(self, name: str) -> None:
@@ -415,13 +407,6 @@ class Stubs:
         if geom.get("zelle_rest") is None:
             return None
         return np.asarray(geom["zelle_rest"])[np.asarray(geom["point_voxel"])]
-
-    @staticmethod
-    def _write_mesh(mesh, path, stats=None):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            fh.write(b"ply\nStellvertreter\n")
-        return path
 
 
 # ------------------------------------------------------------------ Aufbau
@@ -1188,30 +1173,6 @@ def mesh_parameter_geaendert_ohne_schalter(s):
     _flug(s)
     s.fenster._spin_mesh_depth.setValue(11)
     s.warte(1800)
-
-
-@fall
-def mesh_cloudcompare_im_speicher(s):
-    Stubs(s, geometrien=[True])
-    _flug(s, ebenen=("onboard",))
-    _mesh_an(s)
-    s.laufe()
-    s.warte()
-    s.fenster._on_mesh_cloudcompare()
-
-
-@fall
-def mesh_cloudcompare_ohne_geometrie(s):
-    Stubs(s)
-    _flug(s)
-    s.fenster._on_mesh_cloudcompare()
-
-
-@fall
-def mesh_cloudcompare_gespeicherte_geometrie(s):
-    Stubs(s, geometrien=[True])
-    _flug(s, ebenen=("meander_rgb",))
-    s.fenster._on_mesh_cloudcompare()
 
 
 # ------------------------------------------------------------- Farbebenen

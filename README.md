@@ -27,7 +27,7 @@ weiterzumachen den Wechsel auf den passenden Branch an.
 Ohne Rückfragen (holt dabei auch einen neuen Stand, `--kein-update` lässt das aus):
 
 ```bash
-./installieren.sh --alles --ja        # einzeln: --ros --colmap --splat --cloudcompare --starter
+./installieren.sh --alles --ja        # einzeln: --ros --colmap --splat --starter
 ```
 
 Was man braucht, hängt davon ab, was man machen will:
@@ -39,7 +39,6 @@ Was man braucht, hängt davon ab, was man machen will:
 | Interpreter mit `pycolmap` (`~/.venvs/colmap`) | neue COLMAP-Rekonstruktion eines Mäanderfluges | `--colmap` | nur ohne fertiges Modell |
 | PointCloudMerger (Nachbar-Repo) | Mäander-Einfärbung aus dem DJI-Flug | von Hand | für Mäander |
 | Interpreter mit torch + gsplat (`~/.venvs/splat`), NVIDIA-GPU | Einfärben per Gaussian Splat | `--splat` | nur dafür |
-| CloudCompare (apt) | Wolke in CloudCompare öffnen | `--cloudcompare` | nein |
 | Eintrag im Anwendungsmenü | Start ohne Terminal | `--starter` | nein |
 | EPIC_ros2 | RViz-Wiedergabe der Drohnen-Bags (`traj_utils`/`quadrotor_msgs`) | von Hand | nur dafür |
 
@@ -223,11 +222,9 @@ liegen im Menü **Ablauf** (Öffnen und Export unter **Datei**).
 5. **Einfärbung (360°-Kamera)** — „Einfärben“.
 6. **Mäander-Einfärbung** — aus den Bildern eines DJI-Kartierungsfluges, s. unten.
 7. **Gaussian Splat und Fusion** — s. unten.
-8. **Mesh** — Dreiecksnetz der Wolke, für den Schalter **Mesh** über der
-   3D-Ansicht und für CloudCompare. „Mesh-Raster“, „Detail (Tiefe)“, „Ränder
-   kürzen“ und „Laub als Punkte (Hybrid)“ legen fest, wie fein und was vernetzt
-   wird; **Mesh in CloudCompare öffnen** schreibt es mit den Farben der
-   angezeigten Ebene unter `mesh/` ins Projekt und öffnet es dort.
+8. **Mesh** — Dreiecksnetz der Wolke für den Schalter **Mesh** über der
+   3D-Ansicht. „Mesh-Raster“, „Detail (Tiefe)“, „Ränder kürzen“ und „Laub als
+   Punkte (Hybrid)“ legen fest, wie fein und was vernetzt wird.
 9. **Export** — berücksichtigt „Nur eingefärbte Punkte".
 
 Dazu die Abschnitte **Anzeige** und **Wiedergabe (RViz)** (s. unten). Der Reiter **GPS**
