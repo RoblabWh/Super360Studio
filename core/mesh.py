@@ -1,4 +1,4 @@
-"""Dreiecksnetz (Mesh) aus der Punktwolke: Geometrie, Farben je Ebene, CloudCompare.
+"""Dreiecksnetz (Mesh) aus der Punktwolke: Geometrie und Farben je Ebene.
 
 Die Geometrie haengt nur an der Punktwolke, nicht an ihrer Einfaerbung. Sie
 wird je Aufzeichnung einmal gerechnet und im Projekt abgelegt
@@ -40,10 +40,6 @@ Gemessen am ganzen Nachtflug rosbag_2026-09-19_02-52-40 (72 Mio. Punkte):
 Beschnitt 2 Zellen und 5 Glaettschritte statt 3 und 10: kleinere Poisson-
 Blasen an einseitig gesehenen Kisten und Gelaendern, schaerfere Kanten.
 
-CloudCompare wird gesucht als Programm im PATH (``CloudCompare``, Snap
-``cloudcompare.CloudCompare``) oder als Flatpak ``org.cloudcompare.CloudCompare``;
-``SUPER360_CLOUDCOMPARE`` ueberschreibt die Suche mit einem eigenen Befehl.
-
 Qt-frei, kein print (ausser Selbsttest).
 """
 
@@ -51,9 +47,7 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
-import subprocess
 import time
 from typing import Callable, Optional
 
@@ -62,17 +56,9 @@ import numpy as np
 from core.gemeinsam import GRAU_ANZEIGE, fmt_int, melde, pruefe_abbruch
 
 __all__ = ["build_geometry", "rest_maske", "save_geometry", "load_geometry", "geometry_dir",
-           "geometrie_holen", "vertex_colors", "vertex_scalar", "to_open3d", "write_mesh",
-           "find_cloudcompare", "open_in_cloudcompare", "opencl_available",
-           "INSTALL_HINT"]
+           "geometrie_holen", "vertex_colors", "vertex_scalar", "opencl_available"]
 
 ProgressCb = Optional[Callable[[float, str], None]]
-
-_FLATPAK_ID = "org.cloudcompare.CloudCompare"
-INSTALL_HINT = ("CloudCompare nicht gefunden. Installieren ohne Root-Rechte:\n"
-                f"  flatpak install --user flathub {_FLATPAK_ID}\n"
-                "oder systemweit:\n"
-                "  sudo snap install cloudcompare")
 
 _NORMAL_R = 3      # Nachbarzellen je Richtung fuer die Normale (3 x 4 cm = 12 cm)
 _FORM_R = 6        # ... fuer die Form der Nachbarschaft (24 cm)
@@ -454,41 +440,31 @@ def load_geometry(path: str) -> dict | None:
 
 def geometrie_holen(ziel: str, world: np.ndarray, pfad: np.ndarray | None, voxel: float,
                     depth: int, trim: float, hybrid: bool,
-                    intensity: np.ndarray | None = None, vorhanden: dict | None = None,
-                    fuer_ansicht: bool = True, progress: ProgressCb = None, cancel=None,
-                    log=None) -> dict:
-    """Geometrie fuer ``ziel`` (:func:`geometry_dir`): aus dem Speicher, aus dem
+                    intensity: np.ndarray | None = None, progress: ProgressCb = None,
+                    cancel=None, log=None) -> dict:
+    """Geometrie fuer ``ziel`` (:func:`geometry_dir`) und die 3D-Ansicht: aus dem
     Projekt oder neu gerechnet und dort abgelegt.
 
-    ``vorhanden`` ist die schon geladene Geometrie zu ``ziel`` und geht vor.
-    Mit ``fuer_ansicht`` kommt die Geometrie fuer die 3D-Ansicht: Laden und
-    Speichern werden gemeldet, eine neu gerechnete wird aus dem Projekt neu
-    geladen (``point_voxel`` als Memmap), dazu ``intensity`` je Ecke (einmal
-    gerechnet, abgelegt als ``vertex_intensity.npy``) und ``rest_punkte``
-    (:func:`rest_maske`). Ohne ``fuer_ansicht`` nur die Geometrie (Export).
+    Laden und Speichern werden gemeldet, eine neu gerechnete wird aus dem
+    Projekt neu geladen (``point_voxel`` als Memmap), dazu ``intensity`` je
+    Ecke (einmal gerechnet, abgelegt als ``vertex_intensity.npy``) und
+    ``rest_punkte`` (:func:`rest_maske`).
     ``cancel``: Callable oder ``threading.Event``.
     """
     say = log or (lambda _m: None)
     abbruch = cancel if cancel is None or callable(cancel) else cancel.is_set
 
-    if vorhanden:
-        geom = vorhanden
+    geom = load_geometry(ziel)
+    if geom is not None:
+        _p(progress, 0.5, "Lade gespeichertes Mesh …")
+        say(f"Mesh aus dem Projekt: {fmt_int(geom['stats']['dreiecke'])} Dreiecke.")
     else:
-        geom = load_geometry(ziel)
-        if geom is not None and fuer_ansicht:
-            _p(progress, 0.5, "Lade gespeichertes Mesh …")
-            say(f"Mesh aus dem Projekt: {fmt_int(geom['stats']['dreiecke'])} Dreiecke.")
-    if geom is None:
         geom = build_geometry(world, pfad, voxel=voxel, depth=depth, trim=trim,
                               hybrid=hybrid, progress=lambda f, m: _p(progress, 0.9 * f, m),
                               cancel=abbruch, log=log)
-        if fuer_ansicht:
-            _p(progress, 0.9, "Speichere Mesh …")
+        _p(progress, 0.9, "Speichere Mesh …")
         save_geometry(geom, ziel)
-        if fuer_ansicht:
-            geom = load_geometry(ziel) or geom
-    if not fuer_ansicht:
-        return geom
+        geom = load_geometry(ziel) or geom
     # Intensitaet je Ecke einmal rechnen und ablegen (liest alle Punkte)
     ipfad = os.path.join(ziel, "vertex_intensity.npy")
     if os.path.isfile(ipfad):
@@ -547,76 +523,9 @@ def vertex_scalar(geom: dict, values: np.ndarray) -> np.ndarray:
     return out[:, 0].astype(np.float32)
 
 
-# ================================================================ Export
-
-def to_open3d(geom: dict, rgb: np.ndarray | None = None):
-    """Open3D-TriangleMesh aus Geometrie und optionalen Eckfarben (uint8)."""
-    import open3d as o3d
-    mesh = o3d.geometry.TriangleMesh(
-        o3d.utility.Vector3dVector(np.asarray(geom["vertices"], np.float64)),
-        o3d.utility.Vector3iVector(np.asarray(geom["triangles"], np.int32)))
-    mesh.vertex_normals = o3d.utility.Vector3dVector(np.asarray(geom["normals"], np.float64))
-    if rgb is not None:
-        mesh.vertex_colors = o3d.utility.Vector3dVector(np.asarray(rgb, np.float64) / 255.0)
-    return mesh
-
-
-def write_mesh(mesh, path: str, stats: dict | None = None) -> str:
-    """Mesh als binaeres PLY (mit Farben) schreiben; Statistik daneben als JSON."""
-    import open3d as o3d
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp.ply"
-    if not o3d.io.write_triangle_mesh(tmp, mesh, write_ascii=False, compressed=False):
-        raise RuntimeError(f"Mesh konnte nicht geschrieben werden: {path}")
-    os.replace(tmp, path)
-    if stats is not None:
-        with open(os.path.splitext(path)[0] + ".json", "w", encoding="utf-8") as fh:
-            json.dump(dict(stats, created=time.strftime("%Y-%m-%dT%H:%M:%S")), fh, indent=2)
-    return path
-
-
-# ================================================================ CloudCompare
-
-def find_cloudcompare() -> list[str] | None:
-    """Befehl (als Liste) zum Start von CloudCompare, oder None."""
-    eigen = os.environ.get("SUPER360_CLOUDCOMPARE", "").strip()
-    if eigen:
-        return shlex.split(eigen)
-    for name in ("CloudCompare", "cloudcompare.CloudCompare", "cloudcompare"):
-        p = shutil.which(name)
-        if p:
-            return [p]
-    if shutil.which("flatpak"):
-        try:
-            r = subprocess.run(["flatpak", "info", _FLATPAK_ID], capture_output=True,
-                               timeout=10)
-            if r.returncode == 0:
-                return ["flatpak", "run", _FLATPAK_ID]
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return None
-
-
-def open_in_cloudcompare(paths: list[str]) -> list[str]:
-    """CloudCompare mit den Dateien starten (eigene Sitzung, laeuft weiter).
-
-    Rueckgabe: der verwendete Befehl. RuntimeError mit Installationshinweis,
-    wenn CloudCompare fehlt.
-    """
-    cmd = find_cloudcompare()
-    if cmd is None:
-        raise RuntimeError(INSTALL_HINT)
-    full = cmd + [os.path.abspath(p) for p in paths]
-    subprocess.Popen(full, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
-    return full
-
-
 # ================================================================ Selbsttest
 
 if __name__ == "__main__":
-    import sys
-
     OUT = "/tmp/super360_modtests/mesh"
     os.makedirs(OUT, exist_ok=True)
     rng = np.random.default_rng(0)
@@ -673,12 +582,11 @@ if __name__ == "__main__":
     assert g2 is not None and np.array_equal(g2["triangles"], geom["triangles"])
     assert np.array_equal(np.asarray(g2["point_voxel"]), geom["point_voxel"])
     assert np.array_equal(g2["zelle_rest"], geom["zelle_rest"])
-    path = write_mesh(to_open3d(g2, rgb), os.path.join(OUT, "kugel.ply"), g2["stats"])
-    print(f"== Speichern/Laden gleich, PLY -> {path}")
+    print("== Speichern/Laden gleich")
 
     # ---------- Test 3: Geometrie holen ----------
     # Der erste Aufruf rechnet und legt ab, der zweite laedt ohne Neubau
-    # dieselben Ecken; fuer den Export ohne Intensitaet und Restpunkte
+    # dieselben Ecken
     import threading
     ziel = os.path.join(OUT, "holen")
     fehlt = os.path.join(OUT, "holen_fehlt")
@@ -706,27 +614,16 @@ if __name__ == "__main__":
     assert schritte == [(0.5, "Lade gespeichertes Mesh …")], schritte
     for k in ("vertices", "triangles", "normals", "intensity", "rest_punkte"):
         assert np.array_equal(g2[k], g1[k]), k
-    zeilen.clear()
-    schritte.clear()
-    g3 = geometrie_holen(ziel, *args, intensity=v[:, 2], fuer_ansicht=False, progress=merke,
-                         log=zeilen.append)
-    assert "intensity" not in g3 and "rest_punkte" not in g3, sorted(g3)
-    assert np.array_equal(g3["vertices"], g1["vertices"])
-    assert zeilen == [] and schritte == [], (zeilen, schritte)
-    assert geometrie_holen(fehlt, *args, vorhanden=g3, fuer_ansicht=False) is g3
     halt = threading.Event()
     halt.set()
     for c in (halt, halt.is_set):
         try:
-            geometrie_holen(fehlt, *args, fuer_ansicht=False, cancel=c)
+            geometrie_holen(fehlt, *args, cancel=c)
         except RuntimeError as exc:
             assert str(exc) == "Abgebrochen"
         else:
             raise AssertionError("geometrie_holen hat nicht abgebrochen")
     assert not os.path.exists(fehlt), "ohne Geometrie etwas abgelegt"
     print(f"== Geometrie holen: zweiter Aufruf ohne Neubau, {len(g2['vertices']):,} Ecken "
-          f"gleich; Export ohne Intensitaet und Restpunkte; Abbruch wirkt")
-    print(f"== CloudCompare: {find_cloudcompare() or 'nicht gefunden'}")
-    if "--oeffnen" in sys.argv:
-        print("   gestartet:", open_in_cloudcompare([path]))
+          f"gleich; Abbruch wirkt")
     print("mesh SELFTEST OK")

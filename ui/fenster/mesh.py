@@ -1,12 +1,11 @@
 """Mesh (Mixin des Hauptfensters).
 
-Schreibt am Hauptfenster: _btn_mesh_cc, _chk_mesh_hybrid, _mesh_farbcache,
-_mesh_geom, _mesh_geom_dir, _mesh_laeuft, _mesh_wartet, _settings,
-_spin_mesh_depth, _spin_mesh_trim, _spin_mesh_voxel.
+Schreibt am Hauptfenster: _chk_mesh_hybrid, _mesh_farbcache, _mesh_geom,
+_mesh_geom_dir, _mesh_laeuft, _mesh_wartet, _settings, _spin_mesh_depth,
+_spin_mesh_trim, _spin_mesh_voxel.
 """
 from __future__ import annotations
 
-import os
 from typing import Optional
 
 from PyQt5.QtWidgets import (
@@ -23,10 +22,9 @@ class MeshMixin:
     def _abschnitt_mesh(self) -> QWidget:
         box = QWidget()
         lay = QVBoxLayout(box)
-        # Mesh fuer Ansicht und CloudCompare (s. core/mesh.py)
+        # Mesh fuer die Ansicht (s. core/mesh.py)
         info = QLabel(
-            "Die Einstellungen gelten für den Schalter „Mesh“ über der 3D-Ansicht "
-            "und für das Mesh in CloudCompare.")
+            "Die Einstellungen gelten für den Schalter „Mesh“ über der 3D-Ansicht.")
         info.setWordWrap(True)
         lay.addWidget(info)
         form = _wrappable(QFormLayout())
@@ -69,8 +67,6 @@ class MeshMixin:
         form.addRow("Ränder kürzen:", self._spin_mesh_trim)
         form.addRow(self._chk_mesh_hybrid)
         lay.addLayout(form)
-        self._btn_mesh_cc = self._befehlsknopf("mesh_cc")
-        lay.addWidget(self._btn_mesh_cc)
         return box
 
     # =============================================================== Mesh
@@ -156,7 +152,7 @@ class MeshMixin:
         def job(progress_cb, cancel, log_cb):
             return mesh_mod.geometrie_holen(
                 ziel, world, rec.path_positions(), vox, tiefe, trim, hybrid,
-                intensity=getattr(rec, "intensity", None), fuer_ansicht=True,
+                intensity=getattr(rec, "intensity", None),
                 progress=progress_cb, cancel=cancel, log=log_cb)
 
         def on_done(geom) -> None:
@@ -205,38 +201,3 @@ class MeshMixin:
                 self._mesh_farbcache = {schluessel: paar}   # nur die aktuelle halten
             rgb, ok = paar
         self._cloud_view.set_mesh_farben(rgb, ok, geom.get("intensity"))
-
-    def _on_mesh_cloudcompare(self) -> None:
-        """Mesh der offenen Wolke mit den Farben der angezeigten Ebene als PLY
-        schreiben und in CloudCompare oeffnen. Dieselbe Geometrie wie in der
-        Ansicht: ist sie schon gerechnet, kostet das nur das Schreiben."""
-        if self._world is None or self._project is None:
-            return
-        from core import mesh as mesh_mod
-        ziel = self._mesh_ziel()
-        vox, tiefe, trim, hybrid = self._mesh_param()
-        world, rec = self._world, self._rec
-        vorhanden = self._mesh_geom if self._mesh_geom_dir == ziel else None
-        farben, gueltig = self._colors, self._valid
-        path = os.path.join(self._project.dir, "mesh",
-                            f"mesh_{self._spin_mesh_voxel.value()}cm_t{tiefe}.ply")
-
-        def job(progress_cb, cancel, log_cb):
-            geom = mesh_mod.geometrie_holen(
-                ziel, world, rec.path_positions() if rec is not None else None,
-                vox, tiefe, trim, hybrid, vorhanden=vorhanden, fuer_ansicht=False,
-                progress=progress_cb, cancel=cancel, log=log_cb)
-            rgb = None
-            if farben is not None:
-                progress_cb(0.92, "Mesh: Farben der Ebene …")
-                rgb, _ok = mesh_mod.vertex_colors(geom, farben, gueltig)
-            progress_cb(0.96, f"Schreibe {os.path.basename(path)} …")
-            mesh_mod.write_mesh(mesh_mod.to_open3d(geom, rgb), path, geom["stats"])
-            return path, geom["stats"]
-
-        def on_done(res) -> None:
-            p, st = res
-            self._log(f"Mesh gespeichert: {p} — {_fmt_int(st['dreiecke'])} Dreiecke.")
-            self._cc_open([p])
-
-        self._start_worker("Schreibe Mesh für CloudCompare …", job, on_done)

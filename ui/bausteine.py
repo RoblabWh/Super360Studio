@@ -830,7 +830,7 @@ if __name__ == "__main__":
     QTest.keyClick(uh, Qt.Key_Space)
     assert not uh.isChecked(), "Leertaste schaltet nicht"
     uh.grab()                                           # zeichnet umbrochen
-    uk = aktionsknopf(QAction("Punktwolke in CloudCompare öffnen", besitzer))
+    uk = aktionsknopf(QAction("Punktwolke als PLY/PCD speichern …", besitzer))
     assert uk.minimumSizeHint().width() < uk.sizeHint().width()
     assert uk.heightForWidth(uk.minimumSizeHint().width()) > uk.sizeHint().height()
     uk.resize(uk.minimumSizeHint().width(), 80)

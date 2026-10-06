@@ -16,9 +16,10 @@
 #                 selbsttests gpu ui autotest) und --erwartet
 #                 scripts/umbau/erwartet_umbau.json. Der Vorher-Stand ist der
 #                 Stand vor dem Umbau unter 22.04; die Datei nennt, was der Umbau
-#                 gewollt geändert hat (28 statt 29 Job-Funktionen, weil die
-#                 beiden FAST-LIO-Jobs in einer Fabrik liegen; ui.main_window
-#                 hat keinen Selbsttest mehr). Die Stufe gpu braucht das Bag und
+#                 gewollt geändert hat (26 statt 29 Job-Funktionen: die beiden
+#                 FAST-LIO-Jobs liegen in einer Fabrik, die zwei für CloudCompare
+#                 sind mit ihm entfallen; ui.main_window hat keinen Selbsttest
+#                 mehr). Die Stufe gpu braucht das Bag und
 #                 das Projekt, die core/colorizer_gpu.py fest nennt; fehlt eins,
 #                 wird sie mit Hinweis übersprungen (Bag auch per --gpu-bag)
 #   numerik       scripts/umbau/numerik_probe.py --schreibe nach <aus>/numerik,

@@ -70,14 +70,20 @@ except Exception:  # noqa: BLE001
 print("\nOptional:")
 modul("qdarktheme", "./installieren.sh (pip: pyqtdarktheme)", False, "dunkles Theme")
 
-print("\nMäander-Einfärbung (DJI-Kartierungsflug):")
+# Dieselben Orte wie die App (core.installation); ohne die Python-Pakete
+# laedt das Modul nicht, dann gelten die Orte hier.
 sys.path.insert(0, ROOT)
 try:
-    from core import meander as meander_mod
-    pcm = meander_mod.PIPELINE_CANDIDATES
+    from core import installation
 except Exception:  # noqa: BLE001
+    installation = None
+
+print("\nMäander-Einfärbung (DJI-Kartierungsflug):")
+if installation:
+    da = installation.pipeline_ort()
+else:
     pcm = (os.path.join(HOME, "PointCloudMerger"), os.path.join(ROOT, "..", "PointCloudMerger"))
-da = next((p for p in pcm if os.path.isdir(os.path.join(p, "colorize_pipeline"))), None)
+    da = next((p for p in pcm if os.path.isdir(os.path.join(p, "colorize_pipeline"))), None)
 zeile(bool(da), f"PointCloudMerger/colorize_pipeline{' in ' + os.path.abspath(da) if da else ''}",
       "git clone git@github.com:LenaKremer98/PointCloudMerger.git ~/PointCloudMerger", False)
 zeile(bool(shutil.which("exiftool")), "exiftool (Geotags schneller; ohne liest Pillow)",
@@ -132,18 +138,16 @@ zeile(os.path.exists(f"{WS_EPIC}/install/setup.bash"),
       f"{WS_EPIC.replace(HOME, '~')} (nur RViz-Wiedergabe: traj_utils/quadrotor_msgs)",
       "", False)
 
-print("\nCloudCompare (Wolke dort öffnen):")
-try:
-    from core import mesh as mesh_mod
-    cc = mesh_mod.find_cloudcompare()
-except Exception:  # noqa: BLE001
-    cc = None
-zeile(bool(cc), f"CloudCompare{': ' + ' '.join(cc) if cc else ''}",
-      "./installieren.sh --cloudcompare", False)
-
 print("\nTests (optional):")
 zeile(bool(shutil.which("xvfb-run")), "xvfb-run (GUI-Tests ohne Bildschirm)",
       "sudo apt install xvfb", False)
+
+if installation:
+    # Was die App daraus macht: fehlende Teile sperren ihre Befehle (grau, mit
+    # „mit ./installieren.sh nachrüsten“ im Tooltip).
+    print("\nIn der App (Werkzeuge → Installierte Teile prüfen):")
+    for teil, vorhanden in installation.erkennen().items():
+        print(f"  [{'OK  ' if vorhanden else 'fehlt'}] {installation.TEILE[teil]}")
 
 print()
 if ergebnis["pflicht"]:

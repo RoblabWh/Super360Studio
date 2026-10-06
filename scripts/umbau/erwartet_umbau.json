@@ -1,4 +1,4 @@
 {
- "threadregel_jobs": 28,
+ "threadregel_jobs": 26,
  "selbsttests_entfallen": ["ui.main_window"]
 }

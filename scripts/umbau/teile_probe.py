@@ -39,7 +39,6 @@ TEIL_BEFEHLE = {
     "colmap": ("meander_auto", "meander_align", "meander_run", "splat_meander",
                "splat_gemeinsam"),
     "splat": ("splat_meander", "splat_onboard", "splat_gemeinsam"),
-    "cloudcompare": ("cloud_cc", "mesh_cc"),
 }
 
 
@@ -134,7 +133,7 @@ def main() -> int:
                           f"die übrigen {len(alle_befehle) - len(keys)} frei")
 
         # RViz ohne ROS: Starten grau, alle drei nennen den Grund
-        festlegen("maeander,colmap,splat,cloudcompare")
+        festlegen("maeander,colmap,splat")
         satz = menubar.grund_installation(("ros",))
         for offen in (False, True):
             player.offen = offen
@@ -153,7 +152,7 @@ def main() -> int:
         zeilen.append("RViz: ohne ros Starten grau, alle drei mit Grund; mit ros frei")
 
         # pycolmap: ein vorhandenes Modell genügt, ohne Flug zählt der Flug
-        festlegen("ros,maeander,splat,cloudcompare")
+        festlegen("ros,maeander,splat")
         satz = menubar.grund_installation(("colmap",))
         pruefe(stand("meander_align")[1] and satz in next(iter(stand("meander_align")[2])),
                "ohne colmap, ohne Modell: Ausrichten nicht grau mit Grund")
@@ -182,7 +181,7 @@ def main() -> int:
         os.makedirs(zweit)
         fenster._rec = types.SimpleNamespace(meta={})
         fenster._parts = None
-        for wert, soll in (("maeander,colmap,splat,cloudcompare", "information"),
+        for wert, soll in (("maeander,colmap,splat", "information"),
                            ("alle", "critical")):
             festlegen(wert)
             fenster._rec = types.SimpleNamespace(meta={})

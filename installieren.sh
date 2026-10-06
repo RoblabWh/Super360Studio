@@ -13,9 +13,8 @@
 #               fertiges COLMAP-Modell; braucht das Nachbarrepo PointCloudMerger)
 #   --splat     Interpreter mit torch und gsplat unter ~/.venvs/splat, gebaut
 #               für sm_86, sm_89 und sm_120 (NVIDIA-GPU, Treiber für CUDA 12.8)
-#   --cloudcompare  CloudCompare aus apt (Wolke dort öffnen)
 #   --starter   Eintrag „Super360 Studio“ im Anwendungsmenü
-#   --alles     alle fünf
+#   --alles     alle vier
 #   --ja        jede Rückfrage mit ja beantworten (Update, sudo, Branchwechsel)
 #   --kein-update   nicht nach neuem Stand sehen
 #
@@ -62,18 +61,16 @@ ROS_APT=(ros-humble-ros-base ros-humble-rviz2 ros-humble-mavros-msgs
          libpcl-dev libeigen3-dev libapr1-dev libpython3-dev)
 COLMAP_APT=(python3.10-venv libimage-exiftool-perl)
 SPLAT_APT=(python3.10-venv python3-dev build-essential)
-CLOUDCOMPARE_APT=(cloudcompare)
 
 JA=0
 UPDATE=1
-declare -A WAHL=([ros]=0 [colmap]=0 [splat]=0 [cloudcompare]=0 [starter]=0)
-TEILE=(ros colmap splat cloudcompare starter)
+declare -A WAHL=([ros]=0 [colmap]=0 [splat]=0 [starter]=0)
+TEILE=(ros colmap splat starter)
 declare -A NAME=([ros]="ROS 2 + FAST-LIO" [colmap]="Mäander/COLMAP" [splat]="Gaussian Splat"
-                 [cloudcompare]="CloudCompare" [starter]="Desktop-Starter")
+                 [starter]="Desktop-Starter")
 declare -A WOFUER=([ros]="Karte berechnen aus einem Rosbag, RViz-Wiedergabe"
                    [colmap]="neue COLMAP-Rekonstruktion eines Mäanderfluges"
                    [splat]="Einfärben per Gaussian Splat (NVIDIA-GPU)"
-                   [cloudcompare]="Wolke in CloudCompare öffnen"
                    [starter]="Eintrag im Anwendungsmenü")
 
 spalte() { printf '%s%*s' "$1" $(( $2 - ${#1} )) ""; }   # printf zählt Bytes, nicht Zeichen
@@ -104,7 +101,7 @@ hilfe() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$SKRIPT"; }
 
 for arg in "$@"; do
     case $arg in
-        --ros|--colmap|--splat|--cloudcompare|--starter) WAHL[${arg#--}]=1 ;;
+        --ros|--colmap|--splat|--starter) WAHL[${arg#--}]=1 ;;
         --alles) for t in "${TEILE[@]}"; do WAHL[$t]=1; done ;;
         --ja) JA=1 ;;
         --kein-update) UPDATE=0 ;;
@@ -334,16 +331,6 @@ cuda_da() {
     [[ -x $SPLAT_CUDA/bin/nvcc && -x $SPLAT_CUDA/bin/cuobjdump ]] \
         && "$SPLAT_CUDA/bin/nvcc" --version 2>/dev/null | grep -q "release 12.8"
 }
-cloudcompare_da() {   # wie die App: eigener Befehl, Programm im PATH oder Flatpak
-    local p
-    [[ -n ${SUPER360_CLOUDCOMPARE:-} ]] && return 0
-    for p in CloudCompare cloudcompare.CloudCompare cloudcompare; do
-        command -v "$p" >/dev/null && return 0
-    done
-    command -v flatpak >/dev/null || return 1
-    [[ -d $HOME/.local/share/flatpak/app/org.cloudcompare.CloudCompare
-       || -d /var/lib/flatpak/app/org.cloudcompare.CloudCompare ]]
-}
 starter_da() { [[ -f $STARTER && -f $STARTER_ICON ]] && grep -qxF "Exec=$REPO/run_gui.sh" "$STARTER"; }
 
 status() {   # status TEIL -> eine Zeile „vorhanden“ oder was fehlt
@@ -376,7 +363,6 @@ status() {   # status TEIL -> eine Zeile „vorhanden“ oder was fehlt
                 [[ -n $archs ]] && fehlt+=("gsplat ohne ${archs% }")
             fi
             ;;
-        cloudcompare) cloudcompare_da || fehlt+=("CloudCompare") ;;
         starter) starter_da || fehlt+=("Menüeintrag") ;;
     esac
     if (( ${#fehlt[@]} )); then
@@ -393,7 +379,6 @@ teil_fertig() {   # ob ein wählbarer Teil nichts mehr braucht
                  && livox_da && fastlio_da && yaml_aktuell ;;
         colmap) colmap_da ;;
         splat) splat_py_da && [[ -z $(gsplat_archs_fehlen) ]] ;;
-        cloudcompare) cloudcompare_da ;;
         starter) starter_da ;;
     esac
 }
@@ -417,7 +402,7 @@ waehle() {
     for i in $antwort; do
         case $i in
             a|A) for t in "${TEILE[@]}"; do WAHL[$t]=1; done ;;
-            [1-5]) WAHL[${TEILE[$((i - 1))]}]=1 ;;
+            [1-4]) WAHL[${TEILE[$((i - 1))]}]=1 ;;
             *) hinweis "„$i“ übergangen" ;;
         esac
     done
@@ -433,7 +418,6 @@ installiere_apt() {
     fi
     (( WAHL[colmap] )) && mapfile -t -O "${#pakete[@]}" pakete < <(apt_fehlt "${COLMAP_APT[@]}")
     (( WAHL[splat] )) && mapfile -t -O "${#pakete[@]}" pakete < <(apt_fehlt "${SPLAT_APT[@]}")
-    (( WAHL[cloudcompare] )) && mapfile -t -O "${#pakete[@]}" pakete < <(apt_fehlt "${CLOUDCOMPARE_APT[@]}")
     if (( ${#pakete[@]} )); then
         mapfile -t pakete < <(printf '%s\n' "${pakete[@]}" | awk '!x[$0]++')
     fi
@@ -654,12 +638,6 @@ installiere_splat() {
     fi
     echo "gsplat gebaut für: $("$SPLAT_CUDA/bin/cuobjdump" --list-elf "$(gsplat_so)" \
         | grep -o 'sm_[0-9]*' | sort -u | paste -sd' ')"
-}
-
-installiere_cloudcompare() {
-    titel "CloudCompare"
-    cloudcompare_da || { fehler "CloudCompare nach apt nicht im PATH"; return 1; }
-    echo "CloudCompare: $(command -v CloudCompare || command -v cloudcompare || echo Flatpak)"
 }
 
 installiere_starter() {

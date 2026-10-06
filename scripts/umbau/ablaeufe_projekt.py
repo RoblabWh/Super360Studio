@@ -84,7 +84,6 @@ class _Welt:
         self.farbe = "normal"             # "normal" | "leer" | "teil1_duenn_teil2_leer"
         self.autocal_score = 0.8
         self.ausrichtung = {"fitness": 0.82, "rmse": 0.045, "kandidat": "fgr-2"}
-        self.cloudcompare = True
         self.player = None
         s.fluechtig(_ZEIT, "<zeit>")
 
@@ -254,17 +253,9 @@ class _Welt:
     # -------------------------------------------------------------- Export
 
     def export(self) -> None:
-        s, welt = self.s, self
-
-        def cloudcompare(paths):
-            if not welt.cloudcompare:
-                raise RuntimeError("CloudCompare ist nicht installiert (Stub).")
-            return ["CloudCompare", "-O", *paths]
-
+        s = self.s
         _ersetze(s, "georef.export_ply_pcd", "core.georef:export_ply_pcd")
         _ersetze(s, "georef.export_las", "core.georef:export_las")
-        _ersetze(s, "mesh.open_in_cloudcompare", "core.mesh:open_in_cloudcompare",
-                 ersatz=cloudcompare)
 
     def bundle(self) -> None:
         s = self.s
@@ -1201,32 +1192,6 @@ def _georef_bereit(s):
     _laufe(s)
 
 
-def _cloudcompare_punktwolke(s):
-    welt = _Welt(s).grund()
-    welt.export()
-    _offen(s, welt, farben="passend")
-    s.fenster._on_cloud_cloudcompare()
-    _laufe(s)
-
-
-def _cloudcompare_alle_punkte(s):
-    welt = _Welt(s).grund()
-    welt.export()
-    _offen(s, welt, farben="passend")
-    s.fenster._chk_only_colored.setChecked(False)
-    s.fenster._on_cloud_cloudcompare()    # ungefärbte Punkte gehen grau mit
-    _laufe(s)
-
-
-def _cloudcompare_fehlt(s):
-    welt = _Welt(s).grund()
-    welt.export()
-    welt.cloudcompare = False
-    _offen(s, welt)
-    s.fenster._on_cloud_cloudcompare()
-    _laufe(s)
-
-
 # ======================================================================== RViz
 
 def _rviz_starten(s):
@@ -1366,9 +1331,6 @@ _FAELLE = {
     "export_las_lokal": _export_las_lokal,
     "export_las_georef": _export_las_georef,
     "georef_bereit": _georef_bereit,
-    "cloudcompare_punktwolke": _cloudcompare_punktwolke,
-    "cloudcompare_alle_punkte": _cloudcompare_alle_punkte,
-    "cloudcompare_fehlt": _cloudcompare_fehlt,
     "rviz_starten": _rviz_starten,
     "rviz_beenden": _rviz_beenden,
     "rviz_wiederholen": _rviz_wiederholen,

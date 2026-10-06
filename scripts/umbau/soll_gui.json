@@ -518,11 +518,6 @@
      "attribut": "_chk_mesh_hybrid",
      "text": "Laub als Punkte (Hybrid)",
      "unterblock": null
-    },
-    {
-     "attribut": "_btn_mesh_cc",
-     "text": "Mesh in CloudCompare öffnen",
-     "unterblock": null
     }
    ]
   },
@@ -544,11 +539,6 @@
     {
      "attribut": "_lbl_georef",
      "text": "LAS im lokalen System — Georeferenz im Reiter GPS",
-     "unterblock": null
-    },
-    {
-     "attribut": "_btn_cloud_cc",
-     "text": "Punktwolke in CloudCompare öffnen",
      "unterblock": null
     },
     {
@@ -768,20 +758,6 @@
    "pfad": "&Datei",
    "schluessel": "export_las",
    "text": "Punktwolke als LAS speichern …",
-   "kuerzel": "",
-   "schaltbar": false
-  },
-  {
-   "pfad": "&Datei",
-   "schluessel": "cloud_cc",
-   "text": "Punktwolke in CloudCompare öffnen",
-   "kuerzel": "",
-   "schaltbar": false
-  },
-  {
-   "pfad": "&Datei",
-   "schluessel": "mesh_cc",
-   "text": "Mesh in CloudCompare öffnen",
    "kuerzel": "",
    "schaltbar": false
   },
@@ -1165,20 +1141,6 @@
    ],
    "frei_bei_busy": false,
    "tooltip": "Georeferenziert, sofern das GPS brauchbar war."
-  },
-  "cloud_cc": {
-   "braucht": [
-    "world"
-   ],
-   "frei_bei_busy": false,
-   "tooltip": ""
-  },
-  "mesh_cc": {
-   "braucht": [
-    "world"
-   ],
-   "frei_bei_busy": false,
-   "tooltip": "Dreiecksnetz mit den Farben der angezeigten Ebene; gespeichert im\nProjektordner unter mesh/. Einstellungen im Abschnitt Mesh."
   },
   "screenshot": {
    "braucht": null,
@@ -2687,7 +2649,9 @@
   "_spin_meander",
   "_spin_meander_th",
   "_massstab",
-  "_chk_solo"
+  "_chk_solo",
+  "_btn_cloud_cc",
+  "_btn_mesh_cc"
  ],
  "neu": [
   "_btn_open_project",
@@ -2720,13 +2684,13 @@
   "blaumaske": "Blaumaske zeigen folgt der Aktion blaumaske (braucht bag, frei bei laufendem Schritt), unabhängig vom Haken. Die Blaulicht-Regler werden mit dem Unterblock ein- und ausgeblendet statt gesperrt (B6) und sind darum in beiden Hakenstellungen frei; die Sichtbarkeit prüft Teil c nicht.",
   "vorschau_edl_thermal": "Vorschau des zweiten Fluges, EDL und Thermal-Haken wie in vorher/gui.",
   "breite_min": "gemessene Startbreite der Seitenleiste (_sidebar_breite) wie in vorher/gui; sie gilt, solange keine gezogene Breite gespeichert ist (B14).",
-  "entfallen": "die acht Attribute aus dem Paket; die Zustandsattribute der Vorschau (_live_optik, _live_pts, _live_gemeckert, _live_timer, _zuschlag_timer) prüft P7 über --vergleiche.",
+  "entfallen": "die acht Attribute aus dem Paket; die Zustandsattribute der Vorschau (_live_optik, _live_pts, _live_gemeckert, _live_timer, _zuschlag_timer) prüft P7 über --vergleiche. Dazu _btn_cloud_cc (Abschnitt Export) und _btn_mesh_cc (Abschnitt Mesh): Lena 2026-10-06: CloudCompare kommt ganz aus der App; die Befehle „Punktwolke in CloudCompare öffnen“ (cloud_cc) und „Mesh in CloudCompare öffnen“ (mesh_cc) entfallen samt Knopf und Menüeintrag; Export als PLY/PCD und LAS und der Schalter Mesh bleiben.",
   "seitenleiste_flexibel": "B14 (Lena 2026-10-04: „mach sie total flexibel“): die Leiste lässt sich frei ziehen. Untergrenze (_sidebar_scroll.minimumWidth()) = breitester Abschnittskopf samt Rand des Stapels, Rahmen und senkrechter Scrollleiste (SectionStack.kopfbreite(); unter xvfb 276 px), Obergrenze nur die Mindestbreite der Arbeitsfläche. Felder wachsen mit (keine Höchstbreite mehr an Auswahlen), Formzeilen brechen um, Hinweiszeilen umbrechen, Knopfzeilen stapeln sich; was dann nicht passt, erreicht die waagerechte Scrollleiste. Die gezogene Breite steht app-weit in <Cache-Wurzel>/seitenleiste.json als {\"breite\": <px>}, geschrieben nur nach einer Splitterbewegung. Der Schnappschuss prüft davon nur die Startbreite (breite_min); den Rest belegt die Laufzeitprobe des Pakets.",
   "hauptpunkt_titel": "Die Zwischenüberschriften im Unterblock Hauptpunkt heißen „RGB“ und „Thermal“ (vorher „RGB-Optik — Hauptpunkt“, „Thermal-Optik — Hauptpunkt“; B14).",
   "fw6_messen": "FW6 (P6): der Knopf Messen über der 3D-Ansicht ist ein ui.bausteine.aktionsknopf der Aktion measure (CloudView.messen_folgt): ohne Wolke gesperrt, Tooltip und Haken wie die Aktion, ein Klick löst sie aus; das Signal messen_angefordert entfällt.",
   "fw6_umbruch": "FW6 (Lena 2026-10-04, „Umbrechen lassen“): Haken (bausteine.haken, aktionshaken), Aktionsknöpfe und die Köpfe der Unterblöcke brechen ihren Text um, wenn die Leiste schmaler ist als er (ui.bausteine._Umbruch, heightForWidth); Wortlaut und Startbreite 467 bleiben. An der Untergrenze (unter xvfb 276 px) mit allen Abschnitten offen gibt es keine waagerechte Scrollleiste mehr.",
   "fw6_seitenleiste": "FW6 (P8 H5, H6): die Leiste lässt sich nur bis zur Untergrenze ziehen, nicht auf 0 px (setCollapsible(1, False)); der Haken Ansicht ▸ Seitenleiste steht nach dem Start richtig (isHidden statt isVisible vor show()).",
-  "nachruestbare_teile": "Befehle, die ein nachrüstbares Teil brauchen (core.installation.TEILE: ros, maeander, colmap, splat, cloudcompare), nennen es in ui.menubar unter braucht; fehlt es, sind sie grau mit „Nicht installiert: <Teil> – mit ./installieren.sh nachrüsten.“ im Tooltip, die RViz-Wiedergabe ebenso ohne ros. Der Schnappschuss läuft wie alle Werkzeuge mit SUPER360_TEILE=alle (basis.wurzel_setzen); braucht nennt hier darum nur die Zustände der Sitzung. Werkzeuge ▸ Installierte Teile prüfen (teile_pruefen) erkennt neu und ist nie gesperrt."
+  "nachruestbare_teile": "Befehle, die ein nachrüstbares Teil brauchen (core.installation.TEILE: ros, maeander, colmap, splat; cloudcompare entfällt mit den CloudCompare-Befehlen, Lena 2026-10-06), nennen es in ui.menubar unter braucht; fehlt es, sind sie grau mit „Nicht installiert: <Teil> – mit ./installieren.sh nachrüsten.“ im Tooltip, die RViz-Wiedergabe ebenso ohne ros. Der Schnappschuss läuft wie alle Werkzeuge mit SUPER360_TEILE=alle (basis.wurzel_setzen); braucht nennt hier darum nur die Zustände der Sitzung. Werkzeuge ▸ Installierte Teile prüfen (teile_pruefen) erkennt neu und ist nie gesperrt."
  },
  "tooltips": {
   "aenderungen": [
@@ -2747,13 +2711,13 @@
    },
    {
     "vorher": "Dreiecksnetz aus der Wolke erzeugen (Einstellungen im Abschnitt Export)\nund in CloudCompare öffnen.",
-    "nachher": "Dreiecksnetz mit den Farben der angezeigten Ebene; gespeichert im\nProjektordner unter mesh/. Einstellungen im Abschnitt Mesh.",
-    "grund": "I2: Knopf und Menü hatten zwei Fachtexte; die Befehlstabelle nimmt den des Knopfes und hängt den Menüsatz an (gilt für Knopf und Menüeintrag) (Menü Mesh in CloudCompare öffnen); dazu nennt der Satz den neuen Abschnitt Mesh — FW6 (Lena 2026-10-04, doppelte Tooltips kürzen): der angehängte Menüsatz entfällt, er wiederholte den Knopftext; der Hinweis auf den Abschnitt Mesh bleibt als eigener Satz"
+    "nachher": null,
+    "grund": "I2: Knopf und Menü hatten zwei Fachtexte; die Befehlstabelle nimmt den des Knopfes und hängt den Menüsatz an (gilt für Knopf und Menüeintrag) (Menü Mesh in CloudCompare öffnen); dazu nennt der Satz den neuen Abschnitt Mesh — FW6 (Lena 2026-10-04, doppelte Tooltips kürzen): der angehängte Menüsatz entfällt, er wiederholte den Knopftext; der Hinweis auf den Abschnitt Mesh bleibt als eigener Satz — Lena 2026-10-06: CloudCompare kommt ganz aus der App; die Befehle „Punktwolke in CloudCompare öffnen“ (cloud_cc) und „Mesh in CloudCompare öffnen“ (mesh_cc) entfallen samt Knopf und Menüeintrag; der Tooltip entfällt mit ihnen"
    },
    {
     "vorher": "Dreiecksnetz mit den Farben der angezeigten Ebene; gespeichert im\nProjektordner unter mesh/.",
-    "nachher": "Dreiecksnetz mit den Farben der angezeigten Ebene; gespeichert im\nProjektordner unter mesh/. Einstellungen im Abschnitt Mesh.",
-    "grund": "I2: Knopf und Menü hatten zwei Fachtexte; die Befehlstabelle nimmt den des Knopfes und hängt den Menüsatz an (gilt für Knopf und Menüeintrag) (Knopf Mesh in CloudCompare öffnen, vormals 1331-1333) — FW6 (Lena 2026-10-04, doppelte Tooltips kürzen): der angehängte Menüsatz entfällt, er wiederholte den Knopftext; der Hinweis auf den Abschnitt Mesh bleibt als eigener Satz"
+    "nachher": null,
+    "grund": "I2: Knopf und Menü hatten zwei Fachtexte; die Befehlstabelle nimmt den des Knopfes und hängt den Menüsatz an (gilt für Knopf und Menüeintrag) (Knopf Mesh in CloudCompare öffnen, vormals 1331-1333) — FW6 (Lena 2026-10-04, doppelte Tooltips kürzen): der angehängte Menüsatz entfällt, er wiederholte den Knopftext; der Hinweis auf den Abschnitt Mesh bleibt als eigener Satz — Lena 2026-10-06: CloudCompare kommt ganz aus der App; die Befehle „Punktwolke in CloudCompare öffnen“ (cloud_cc) und „Mesh in CloudCompare öffnen“ (mesh_cc) entfallen samt Knopf und Menüeintrag; der Tooltip entfällt mit ihnen"
    },
    {
     "vorher": "Farben aus den Frames der 360°-Kamera zugleich lernen (GPU).",
@@ -2899,6 +2863,11 @@
     "vorher": "zwei Punkte anklicken (M) — Esc verwirft",
     "nachher": "Zwei Klicks in die Wolke: Abstand in Metern. Esc verwirft die Marken.",
     "grund": "FW6 (P6): der Knopf Messen der Leiste folgt der Aktion measure (Haken, Freigabe, Tooltip samt fehlender Voraussetzung, gleicher Handler); das Kürzel M nennt das Menü"
+   },
+   {
+    "vorher": "Punktwolke in CloudCompare öffnen",
+    "nachher": null,
+    "grund": "Lena 2026-10-06: CloudCompare kommt ganz aus der App; der Befehl „Punktwolke in CloudCompare öffnen“ (cloud_cc) entfällt samt Knopf und Menüeintrag, und mit ihm dieser Tooltip (Knopf und Aktion hatten keinen Fachtext, sie zeigten ihren Text)"
    }
   ]
  }
