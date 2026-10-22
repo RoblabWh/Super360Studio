@@ -538,6 +538,7 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
                       max_bilder: int = 300, seite: int = 640, min_weg: float = 0.3,
                       min_dreh_grad: float = 8.0, max_weite: float = 60.0,
                       min_weite: float = 0.5, halte_jedes: int = 0, drohne: bool = True,
+                      linsen: str = "beide",
                       param: dict | None = None, progress=None, cancel=None,
                       log=None) -> dict:
     """Datensatz aus der 360°-Kamera an Bord.
@@ -550,17 +551,19 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
     ihrer Linse, maskiert wie beim Einfaerben: Bildkreis mit Randzonen-Guard,
     Helligkeitsfenster, Himmelssaum und mit ``drohne`` die starren
     Drohnenteile (:mod:`core.drohnenmaske`, je Abschnitt aus seinem Bag).
+    ``linsen`` "vorne"/"hinten" nimmt nur die Wuerfelseiten dieser Linse
+    (``colorizer.linsen_lage``).
     """
     import cv2  # noqa: PLC0415
     from PIL import Image  # noqa: PLC0415
     from core import drohnenmaske  # noqa: PLC0415
-    from core.colorizer import _blown_mask, _in_circle  # noqa: PLC0415
+    from core.colorizer import _blown_mask, _in_circle, nur_linse  # noqa: PLC0415
     from core.stitcher import SPLIT_X, DoubleSphereCamera  # noqa: PLC0415
 
     _leeren(ordner)
     cam0, cam1, T01 = DoubleSphereCamera.from_calib(calib_json)
     T_imu_cam0 = np.asarray(T_imu_cam0, float)
-    linsen = ((cam0, np.eye(4)), (cam1, np.asarray(T01, float)))
+    linsen_kam = ((cam0, np.eye(4)), (cam1, np.asarray(T01, float)))
 
     # --- Frames waehlen
     wahl = [(ti, fidx, T) for ti, (bag, von, bis) in enumerate(teile)
@@ -580,7 +583,10 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
     strahl = np.stack([(ii - seite / 2) / f, (jj - seite / 2) / f, np.ones_like(ii)], -1)
     K = np.array([[f, 0.0, seite / 2], [0.0, f, seite / 2], [0.0, 0.0, 1.0]])
     seiten = []           # (linse, name, R4, map_x, map_y, geo)
-    for li, (cam, _) in enumerate(linsen):
+    nur = nur_linse(linsen, T_imu_cam0, calib_json)
+    for li, (cam, _) in enumerate(linsen_kam):
+        if nur >= 0 and li != nur:
+            continue
         for name, Rf in _SEITEN.items():
             uv, geo = cam.project(strahl @ Rf.T)
             geo &= _in_circle(uv.reshape(-1, 2)).reshape(seite, seite)
@@ -629,7 +635,7 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
                 m &= cv2.remap(himmel[li].astype(np.uint8), mx, my, cv2.INTER_NEAREST) == 0
             if starr[ti][li] is not None:
                 m &= cv2.remap(starr[ti][li].astype(np.uint8), mx, my, cv2.INTER_NEAREST) == 0
-            T_wf = T_wi @ T_imu_cam0 @ linsen[li][1] @ R4
+            T_wf = T_wi @ T_imu_cam0 @ linsen_kam[li][1] @ R4
             vm = np.linalg.inv(T_wf)
             if m.mean() < 0.02:
                 continue

@@ -150,6 +150,48 @@ def _scan_candidates(cam_stamps: np.ndarray, t_scan: float, k_frames: int,
     return cands
 
 
+def linsen_lage(T_imu_cam0: np.ndarray, calib_json: str, oben=None) -> dict:
+    """Welche Linse nach vorne schaut und welche Bildhaelfte kopfueber liegt.
+
+    Vorne ist die Linse, deren Achse mehr in +x des IMU zeigt, die Flugrichtung
+    der Drohne. Gemessen an 09-08, 09-25 und dem von Hand getragenen OP-Saal:
+    immer Linse 1 (rechte Bildhaelfte), und dort zeigt auch die mittlere
+    Bewegung hin; wer die Drohne vor sich hertraegt, steht in Linse 0.
+    Kopfueber liegt eine Haelfte, wenn ihr Bild-unten (Kamera-y) nach oben
+    zeigt; ``oben`` ist die Lotrechte im IMU-Frame (``gravity_level.up_body``),
+    sonst +z.
+
+    Rueckgabe ``{"vorne": 0|1, "hinten": 1|0, "kopfueber": (bool, bool)}``.
+    """
+    _, _, T01 = DoubleSphereCamera.from_calib(calib_json)
+    R0 = np.asarray(T_imu_cam0, dtype=np.float64)[:3, :3]
+    achsen = (R0, R0 @ np.asarray(T01, dtype=np.float64)[:3, :3])
+    up = np.asarray(oben if oben is not None else (0.0, 0.0, 1.0), dtype=np.float64)
+    vorne = int(np.argmax([R[0, 2] for R in achsen]))
+    return {"vorne": vorne, "hinten": 1 - vorne,
+            "kopfueber": tuple(bool(R[:, 1] @ up > 0.0) for R in achsen)}
+
+
+def nur_linse(linsen: str, T_imu_cam0: np.ndarray, calib_json: str) -> int:
+    """``linsen`` ("beide", "vorne", "hinten") als Linsennummer; -1 = beide."""
+    if linsen == "beide":
+        return -1
+    if linsen not in ("vorne", "hinten"):
+        raise ValueError(f"linsen muss beide, vorne oder hinten sein, nicht {linsen!r}.")
+    return linsen_lage(T_imu_cam0, calib_json)[linsen]
+
+
+def aufrecht(img_bgr: np.ndarray, kopfueber) -> np.ndarray:
+    """Kamerabild (beide Fisheyes nebeneinander) mit jeder kopfueber liegenden
+    Haelfte um 180° gedreht; jede Linse bleibt auf ihrer Seite."""
+    out = img_bgr.copy()
+    for li, dreh in enumerate(kopfueber):
+        if dreh:
+            sl = slice(li * SPLIT_X, (li + 1) * SPLIT_X)
+            out[:, sl] = cv2.rotate(np.ascontiguousarray(img_bgr[:, sl]), cv2.ROTATE_180)
+    return out
+
+
 def _fern_kandidaten(cam_stamps: np.ndarray, t_scan: float) -> list[int]:
     """Frames bei +-1,5/2,5/3,5 s fuer Punkte, die nur die Drohne gesehen hat.
 
@@ -400,6 +442,9 @@ class ColorizeParams:
     # je Frame die Linse, die den Punkt naeher am Bildzentrum sieht (sonst
     # cam0 bis zum Rand und cam1 nur, wo cam0 nicht hinsieht)
     lens_best: bool = True
+    # "beide", oder nur die Linse in Flugrichtung ("vorne") bzw. die andere
+    # ("hinten"), s. linsen_lage — von Hand getragen steht man in der hinteren
+    linsen: str = "beide"
     # Proben weiter als edge_r px vom Fisheye-Zentrum zurueckstellen;
     # >= _COLOR_RMAX (700) schaltet ab
     edge_r: float = 600.0
@@ -437,6 +482,7 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     Bildkreis inkl. Randzonen-Guard, Distanz >= min_range, Grauwert im
     Helligkeitsfenster, ausserhalb des Himmelssaums s. :func:`_blown_mask`,
     mit ``drone_mask`` nicht auf einem Drohnenteil s. :mod:`core.drohnenmaske`).
+    Mit ``linsen`` "vorne"/"hinten" zaehlt nur diese Linse (:func:`linsen_lage`).
     Punkte, die so keine Probe behalten, weil die Drohne davor stand, holt ein
     zweiter Durchgang aus Frames bei +-1,5 bis 3,5 s (:func:`_fern_kandidaten`).
     Der Median ueberstimmt einzelne Silhouetten-Fehlgriffe (Baumkrone/
@@ -497,6 +543,7 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     sky_luma = float(params.sky_luma)
     sky_sat = float(params.sky_sat)
     lens_best = bool(params.lens_best)
+    linse = nur_linse(params.linsen, T, calib_json)
     edge_r = float(params.edge_r)
     blue_on = bool(params.blue_filter)
     blue_args = (float(params.blue_hue_lo), float(params.blue_hue_hi),
@@ -550,7 +597,7 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
             return colorizer_gpu.colorize_gpu(
                 rec_d, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu, params,
                 kandidaten, _inv_rigid, min(_CIRCLE_R, _COLOR_RMAX), kmax,
-                drohne=[e["maske"] for e in drohne_info] or None,
+                drohne=[e["maske"] for e in drohne_info] or None, linse=linse,
                 progress_cb=fortschritt, cancel=cancel, check_cancel=_check_cancel)
         N_d, S_d = rec_d.n_points, rec_d.n_scans
         colors = np.zeros((N_d, 3), dtype=np.uint8)
@@ -596,9 +643,13 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
                 uv0, geo0 = cam0.project(pc0)
                 geo0 &= rng_ok
                 geo0 &= _in_circle(uv0)
+                if linse == 1:
+                    geo0[:] = False
 
                 # cam1 fuer alle Punkte (Linsenwahl) oder nur, wo cam0 nicht hinsieht
                 need1 = rng_ok.copy() if lens_best else ~geo0 & rng_ok
+                if linse == 0:
+                    need1[:] = False
                 pc1 = (pc0[need1] - t01) @ R01     # p_cam1 = R01^T (p_cam0 - t01)
                 uv1, geo1 = cam1.project(pc1)
                 geo1 &= _in_circle(uv1)
@@ -749,6 +800,8 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
         "n_drone_nachgeholt": n_nachgeholt,
         "n_drone_ungefaerbt": int(nach.size) - n_nachgeholt,
         "lens_best": lens_best,
+        "linsen": params.linsen,
+        "linse": linse,
         "edge_r": edge_r,
         "blue_filter": blue_on,
         "blue_hue_lo": blue_args[0],

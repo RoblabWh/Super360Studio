@@ -1,7 +1,8 @@
 """360°-Einfärbung (Mixin des Hauptfensters).
 
 Schreibt am Hauptfenster: _blue_widgets, _btn_blue_defaults, _btn_blue_preview,
-_btn_colorize, _btn_drohne, _chk_blue, _chk_drohne, _chk_lens, _lbl_blue_band,
+_btn_colorize, _btn_drohne, _chk_blue, _chk_drohne, _chk_lens, _combo_linsen,
+_lbl_blue_band,
 _overlay_dialogs,
 _sld_blue_hi, _sld_blue_lo, _sld_blue_neutral, _sld_blue_sat, _sld_blue_val,
 _sld_bmax, _sld_bmin, _spin_edge, _spin_kframes, _spin_sky.
@@ -20,7 +21,7 @@ from PyQt5.QtWidgets import (
 from core.ebenen import lade_farbdateien as _load_color_files
 from core.gemeinsam import fmt_int as _fmt_int
 
-from ui.bausteine import Unterblock, _ImageDialog, _wrappable, knopfzeile, schieber
+from ui.bausteine import Unterblock, _ImageDialog, _wrappable, auswahl, knopfzeile, schieber
 from ui.fenster.einstellungen import _DEFAULT_SETTINGS
 
 
@@ -72,6 +73,9 @@ class EinfaerbungMixin:
             return
         bild, anteil = colorizer.blue_preview(
             img, a["blue_hue_lo"], a["blue_hue_hi"], a["blue_sat"], a["blue_val"])
+        lage = self._linsen_lage()
+        if lage is not None:
+            bild = colorizer.aufrecht(bild, lage["kopfueber"])
         self._zeige_bild(f"Blaumaske — Frame {frame_idx}: {100.0 * anteil:.1f} % "
                          f"der Pixel gelten als Blaulicht", bild)
 
@@ -110,6 +114,16 @@ class EinfaerbungMixin:
         self._chk_drohne.toggled.connect(self._on_setting_changed)
         self._btn_drohne = self._befehlsknopf("drohnenmaske")
         form.addRow(knopfzeile(self._chk_drohne, self._btn_drohne))
+
+        # Von Hand getragen steht man in der hinteren Linse: nur die vordere nehmen
+        self._combo_linsen = auswahl(
+            [("Beide Linsen", "beide"), ("Nur vordere Linse", "vorne"),
+             ("Nur hintere Linse", "hinten")], slot=self._on_linsen_changed,
+            tip="Vorne ist die Linse in Flugrichtung, bei diesem Aufbau die rechte\n"
+                "Bildhälfte (Linse 1). Wer die Drohne von Hand vor sich herträgt, steht\n"
+                "in der hinteren — dann „Nur vordere Linse“. „Drohnenmaske zeigen“\n"
+                "beschriftet beide Hälften. Gilt auch für den Onboard-Splat.")
+        form.addRow("Linsen:", self._combo_linsen)
 
         # Linsenrand: dort ist das Bild vignettiert und kippt ins Gruenblaue,
         # an der Grenze der beiden Fisheyes entstehen daraus sichtbare Kanten.
@@ -219,6 +233,24 @@ class EinfaerbungMixin:
         self._overlay_dialogs.append(dlg)
         dlg.show()
 
+    def _on_linsen_changed(self, *_a) -> None:
+        """Mit nur einer Linse gibt es keine bessere Linse zu wählen."""
+        self._chk_lens.setEnabled(self._combo_linsen.currentData() == "beide")
+        self._on_setting_changed()
+
+    def _linsen_lage(self) -> dict | None:
+        """Welche Linse vorne ist und welche Bildhälfte kopfüber liegt, aus der Extrinsik."""
+        if not self._calib:
+            return None
+        from core import colorizer
+        gl = self._rec.gravity_level if self._rec is not None else None
+        try:
+            return colorizer.linsen_lage(self._extrinsic_from_spins(), self._calib,
+                                         (gl or {}).get("up_body"))
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            self._log(f"Lage der Linsen nicht bestimmbar: {exc}")
+            return None
+
     def _on_drohnenmaske_clicked(self) -> None:
         """Die automatisch gefundenen Drohnenteile im aktuellen Kamerabild zeigen."""
         if self._bag is None:
@@ -226,6 +258,9 @@ class EinfaerbungMixin:
         from core import drohnenmaske
         frame_idx = self._aktueller_frame()
         bag, rec = self._bag, self._rec
+        lage = self._linsen_lage()
+        wahl = self._combo_linsen.currentData()
+        nur = lage[wahl] if lage is not None and wahl != "beide" else -1
         von, bis = 0, None
         if rec is not None and self._parts:
             # zusammengeführt: die Scans des Flugs, aus dessen Bag die Bilder kommen
@@ -238,7 +273,8 @@ class EinfaerbungMixin:
         def job(progress_cb, cancel, log_cb):
             progress_cb(0.1, "Suche die Drohnenteile im Kamerabild …")
             e = drohnenmaske.fuer_bag(bag, rec, von, bis, cancel=cancel)
-            return e, drohnenmaske.vorschau(bag.read_camera(frame_idx), e["maske"])
+            return e, drohnenmaske.vorschau(bag.read_camera(frame_idx), e["maske"],
+                                            lage, nur)
 
         def on_done(res) -> None:
             e, bild = res
@@ -263,7 +299,8 @@ class EinfaerbungMixin:
         teile = list(self._parts) if self._parts else [(self._bag, 0, int(rec.n_scans))]
         masken = {"bmin": int(self._sld_bmin.value()), "bmax": int(self._sld_bmax.value()),
                   "sky_grow": int(self._spin_sky.value()),
-                  "drohne": bool(self._chk_drohne.isChecked())}
+                  "drohne": bool(self._chk_drohne.isChecked()),
+                  "linsen": self._combo_linsen.currentData()}
         return {"T": T, "teile": teile, "masken": masken}
 
     def _on_colorize_clicked(self) -> None:
@@ -290,6 +327,7 @@ class EinfaerbungMixin:
             k_frames=int(self._spin_kframes.value()),
             sky_grow=int(self._spin_sky.value()),
             lens_best=bool(self._chk_lens.isChecked()),
+            linsen=self._combo_linsen.currentData(),
             edge_r=float(self._spin_edge.value()),
             blue_filter=bool(self._chk_blue.isChecked()),
             blue_neutral=float(self._sld_blue_neutral.value()) / 100.0,

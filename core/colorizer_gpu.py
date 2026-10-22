@@ -160,7 +160,8 @@ __kernel void colorize(
     __global const float* R01t01,      /* R01 (3x3 zeilenweise), t01 */
     __global const float* fp,          /* Parameter, s. _fparams */
     __global const float* bp,          /* Blaubereich */
-    const int flags,                   /* 1 lens_best, 2 sky_prefer, 4 blue, 8 blue_least */
+    const int flags,                   /* 1 lens_best, 2 sky_prefer, 4 blue, 8 blue_least,
+                                          16 nur Linse 0, 32 nur Linse 1 */
     const int n,
     __global uchar* out_rgb, __global uchar* out_valid, __global uchar* out_stat)
 {
@@ -189,8 +190,8 @@ __kernel void colorize(
         float u[2], v[2];
         int geo[2];
         geo[0] = rng_ok && ds_project(p0, p1, p2, cam, &u[0], &v[0]);
-        geo[0] = geo[0] && in_circle(u[0], v[0], rr);
-        const int need1 = (flags & 1) ? rng_ok : (!geo[0] && rng_ok);
+        geo[0] = geo[0] && in_circle(u[0], v[0], rr) && !(flags & 32);
+        const int need1 = (flags & 16) ? 0 : ((flags & 1) ? rng_ok : (!geo[0] && rng_ok));
         geo[1] = 0;
         if (need1) {
             const float q0 = p0 - R01t01[9], q1 = p1 - R01t01[10], q2 = p2 - R01t01[11];
@@ -384,7 +385,7 @@ def _cam_params(cam) -> list[float]:
 
 def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
                  params, candidates, inv_rigid, rmax: float, kmax: int,
-                 drohne=None, progress_cb=None, cancel=None,
+                 drohne=None, linse: int = -1, progress_cb=None, cancel=None,
                  check_cancel=None) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """GPU-Gegenstueck der Scan-Schleife in colorize().
 
@@ -392,7 +393,8 @@ def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
     (dieselbe Funktion wie auf der CPU), ``rmax`` den Radius des nutzbaren
     Bildkreises in Pixeln (wie ``colorizer._in_circle``), ``kmax`` die
     hoechste Zahl der Frames je Scan, ``drohne`` je Abschnitt die Drohnenmaske
-    seines Bags (bool wie das Kamerabild) oder None. Rueckgabe: (colors RGB
+    seines Bags (bool wie das Kamerabild) oder None, ``linse`` 0 oder 1, wenn
+    nur diese Linse zaehlt (-1 = beide). Rueckgabe: (colors RGB
     uint8 (N,3), valid uint8 (N,), gesperrt bool (N,) — eine Probe lag auf der
     Drohne —, Zaehler wie in colorize()).
     """
@@ -425,7 +427,8 @@ def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
         [params.blue_hue_lo, params.blue_hue_hi, params.blue_sat, params.blue_val],
         np.float32))
     flags = (1 if params.lens_best else 0) | (2 if params.sky_prefer else 0) \
-        | (4 if blue_on else 0) | (8 if blue_on and params.blue_least else 0)
+        | (4 if blue_on else 0) | (8 if blue_on and params.blue_least else 0) \
+        | {-1: 0, 0: 16, 1: 32}[int(linse)]
 
     clip, grow = int(params.sky_clip), int(params.sky_grow)
     if grow < 0 or clip > 255:
@@ -634,6 +637,7 @@ if __name__ == "__main__":
     assert dm["maske"] is not None, dm["grund"]
     D._cache[D._schluessel(bag, sub, 0, sub.n_scans)] = dm
     for name, kw in (("standard", {}), ("ohne_drohne", {"drone_mask": False}),
+                     ("nur_vorne", {"linsen": "vorne"}), ("nur_hinten", {"linsen": "hinten"}),
                      ("alt", {"lens_best": False, "edge_r": 700.0}),
                      ("blaulicht", {"blue_filter": True}),
                      ("ueber_rot", {"blue_filter": True, "blue_hue_lo": 330.0,
@@ -656,6 +660,9 @@ if __name__ == "__main__":
             assert m0[k] == m1[k], f"{name}: {k} {m0[k]} != {m1[k]}"
         assert (m0["n_drone_blocked"] > 0) == prm.drone_mask, m0["n_drone_blocked"]
         assert (m0["n_drone_nachgeholt"] > 0) == prm.drone_mask, m0["n_drone_nachgeholt"]
+        # nur eine Linse: cam1-Proben genau dann, wenn es die vordere (Linse 1) ist
+        if prm.linsen != "beide":
+            assert (m0["n_cam1_samples"] > 0) == (m0["linse"] == 1), (name, m0["linse"])
         print(f"== Test 2 {name}: {sub.n_points} Punkte bitgleich, "
               f"{m0['n_drone_blocked']} Proben auf der Drohne, "
               f"{m0['n_drone_nachgeholt']} Punkte dahinter nachgeholt, "

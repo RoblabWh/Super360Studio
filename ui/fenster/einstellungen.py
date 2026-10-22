@@ -41,6 +41,7 @@ _EINSTELLUNGEN: tuple = (
     _Einstellung("k_frames", 3, "_spin_kframes", "zahl"),
     _Einstellung("sky_grow", 4, "_spin_sky", "zahl"),
     _Einstellung("drone_mask", True, "_chk_drohne", "haken"),
+    _Einstellung("linsen", "beide", "_combo_linsen", "daten"),
     _Einstellung("lens_best", True, "_chk_lens", "haken"),
     _Einstellung("edge_r", 600, "_spin_edge", "zahl"),
     _Einstellung("blue_filter", False, "_chk_blue", "haken"),

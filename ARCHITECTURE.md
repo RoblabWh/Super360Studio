@@ -182,7 +182,7 @@ cache/<bag_dir_name>-<md5(abspath)[:8]>/
   gps.json              # nur in älteren Projekten: wird nicht mehr geschrieben und nie
                         # gelesen (Project.gps_json bleibt, der Projektexport nimmt sie mit)
   extrinsic.json        # {"T_imu_cam0": [[4x4]]} Kamera-Extrinsik (cam0 im IMU/Body-Frame)
-  settings.json         # zuletzt genutzte Einstellungen (48 Schlüssel, s. ui/fenster/einstellungen.py)
+  settings.json         # zuletzt genutzte Einstellungen (49 Schlüssel, s. ui/fenster/einstellungen.py)
   exploration.json      # Explorationsgrad des Bags (s. core/exploration.py); ohne Grad
                         # {"keine_daten": Hinweis}, so auch jede zusammengeführte Karte
   meander/              # Arbeitsordner der Mäander-Pipeline (COLMAP-Modell, Bilder, Lage;
@@ -386,6 +386,8 @@ class ColorizeParams:
     sky_luma: int = 200           # ab hier gilt eine Probe als himmelsartig hell …
     sky_sat: float = 0.15         # … und muss zugleich so flau sein
     lens_best: bool = True        # je Frame die Linse, die den Punkt näher am Zentrum sieht
+    linsen: str = "beide"         # oder nur "vorne" / "hinten" (linsen_lage); von Hand
+                                  # getragen steht man in der hinteren
     edge_r: float = 600.0         # px; Proben weiter vom Fisheye-Zentrum zurückstellen
     blue_filter: bool = False     # Blaulicht-Proben zurückstellen; Bereich in
                                   # blue_hue_lo/_hi, blue_sat, blue_val, blue_least,
@@ -417,6 +419,13 @@ def colorize(rec: Recording, bag: BagReader, calib_json: str, params: ColorizePa
 
 def _blown_mask(img_half, clip: int, grow: int) -> np.ndarray | None:
     # Pixel mit min(B,G,R) >= clip sind ausgebrannt, um `grow` px geweitet.
+
+def linsen_lage(T_imu_cam0, calib_json, oben=None) -> dict:
+    # {"vorne", "hinten", "kopfueber": (bool, bool)}: vorne = Achse mehr in +x des
+    # IMU (bei allen Aufnahmen Linse 1, rechte Bildhälfte); kopfüber, wenn Bild-unten
+    # nach oben zeigt (oben = gravity_level.up_body, sonst +z)
+def nur_linse(linsen, T_imu_cam0, calib_json) -> int   # "beide" -> -1, sonst 0/1
+def aufrecht(img_bgr, kopfueber) -> np.ndarray         # kopfüber liegende Hälften 180° drehen
 
 def abschnittsquote(rec, valid, parts) -> list[tuple]:
     # je nicht leerem Abschnitt (teil ab 1, bag, a, b, Anteil gültiger Punkte in a:b)
@@ -787,7 +796,8 @@ def entzerrung(model, params, size, bild_groesse, skala) -> (map_x, map_y, K, gu
 def abdeckung(pos, voxel, viewmat, K, W, H, min_weite=0) -> bool (H,W)
 def datensatz_maeander(ordner, ak, cams, bild_ordner, A, b, temperatur=None, halte_jedes=0, …)
 def datensatz_onboard(ordner, ak, rec, teile, calib_json, T_imu_cam0, bmin, bmax, …,
-                      drohne=True)          # Drohnenteile aus core/drohnenmaske.py
+                      drohne=True,          # Drohnenteile aus core/drohnenmaske.py
+                      linsen="beide")       # nur Würfelseiten der vorderen/hinteren Linse
 def datensatz_gemeinsam(ordner, ak, punkte, maeander={…}, onboard={…}, abbildung=None, …)
 def trainieren(python, ordner, progress, cancel, log, alle_bilder=False) -> {"bericht","pruefung"}
 def punkt_farben(ordner, n_punkte) -> {"rgb","maske"[, "temperatur"]}
@@ -1206,7 +1216,7 @@ Einstellung `sections`, samt den einklappbaren Unterblöcken.
 | karte | 2 · Karte (FAST-LIO2) | offen | projekt | Konfiguration (whs_dense.yaml „Maximal dicht“, mid360.yaml „Schnell“), Abspielrate 0,25–2,0, `Karte berechnen`, Kennzahlen |
 | extrinsik | 3 · Kamera-Kalibrierung | zu | kalibrierung | Gier/Nick/Roll/X/Y/Z (FeinRegler), `Automatisch kalibrieren (grob)` \| `Überlagerung prüfen`, `Extrinsik zurücksetzen` (mit Rückfrage, speichert) |
 | zusammen | 4 · Zusammenführen (optional) | zu | zusammenfuehren | `Zweiten Flug laden …`, Lage X/Y/Z/Gier, `Automatisch ausrichten` \| `Nur fein ausrichten (ICP)`, `Zusammenführen` \| `Zweiten Flug verwerfen`, Haken `Zweiten Flug (orange) zeigen` |
-| einfaerbung | 5 · Einfärbung (360°-Kamera) | offen | einfaerbung | Helligkeit von/bis, Frames je Scan, Himmelssaum, Haken `Drohnenteile ausblenden` mit `Zeigen`, Linse, Linsenrand; Haken `Blaulicht filtern` blendet den Unterblock Blaulicht ein (mit `Blaumaske zeigen`); `Einfärben` |
+| einfaerbung | 5 · Einfärbung (360°-Kamera) | offen | einfaerbung | Helligkeit von/bis, Frames je Scan, Himmelssaum, Haken `Drohnenteile ausblenden` mit `Zeigen`, Linsen (beide/vordere/hintere), Linse, Linsenrand; Haken `Blaulicht filtern` blendet den Unterblock Blaulicht ein (mit `Blaumaske zeigen`); `Einfärben` |
 | maeander | 6 · Mäander-Einfärbung | zu | maeander, maeander_justage | Flug wählen, Thermal-Haken, `Automatisch: ausrichten bis zur Farbe`, `Ausrichten` \| `Optik einmessen`, `Feinausrichten` \| `Einfärben`, Sichtbarkeits-Haken, `Im Fenster justieren …`, Lagetext; einklappbarer Unterblock Hauptpunkt |
 | splat | 7 · Gaussian Splat und Fusion | zu | splat | `GPU und Interpreter prüfen`, gemeinsame Parameter; Unterblöcke Mäanderflug, 360°-Kamera, Beide gemeinsam (`Fusionieren (ohne Splat)`, `Beide in einem Splat einfärben`) |
 | mesh | 8 · Mesh | zu | mesh | Mesh-Raster, Detail (Tiefe), Ränder kürzen, Hybrid |
@@ -1259,9 +1269,9 @@ ohne `ros` nicht nach einer Kartenberechnung, sondern meldet sie als nicht mögl
 
 ### Einstellungen (`ui/fenster/einstellungen.py`)
 
-Eine Tabelle `_EINSTELLUNGEN` mit allen 48 Schlüsseln der `settings.json` (Schlüssel,
+Eine Tabelle `_EINSTELLUNGEN` mit allen 49 Schlüsseln der `settings.json` (Schlüssel,
 Vorgabe, Bindung am Fenster, Lesart, Art); `_LESEN` und `_SCHREIBEN` setzen je
-Lesart um, `_DEFAULT_SETTINGS` (29 vorbelegte) ist daraus abgeleitet. Ohne Wirkung,
+Lesart um, `_DEFAULT_SETTINGS` (30 vorbelegte) ist daraus abgeleitet. Ohne Wirkung,
 aber weiter gelesen und gespeichert: `pano_width` (die Breite ist fest 1920),
 `meander_solo` und `mesh_stand` (immer mit der Vorgabe); sie bleiben, damit das
 Dateiformat stabil bleibt. Gespeichert wird bei jeder Änderung und beim Schließen in

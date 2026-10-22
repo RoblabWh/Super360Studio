@@ -941,6 +941,16 @@ starr) oder gibt es weniger als 15 Frames mit Bewegung, gibt es keine Maske; das
 Protokoll sagt es. Der Haken gilt ebenso für die Kamera-Kalibrierung, die
 Extrinsik-Prüfung und den Onboard-Splat.
 
+**Linsen** wählt, aus welchem Fisheye gefärbt wird: beide (Vorgabe), nur die vordere
+oder nur die hintere. Vorne ist die Linse in Flugrichtung, bei diesem Aufbau die
+rechte Bildhälfte (Linse 1); bestimmt wird das aus der Extrinsik. Wer die Drohne von
+Hand vor sich herträgt, steht in der hinteren Linse und färbt sonst sich selbst in
+die Wolke — dann **Nur vordere Linse**. Beim OP-Saal-Datensatz sinkt der gefärbte
+Anteil damit von 63 auf 43 %. Gilt auch für den Onboard-Splat, nicht für die
+Kalibrierung. Die Vorschauen (Drohnenmaske, Blaumaske) drehen die kopfüber
+montierte Kamera aufrecht, beschriften vorne/hinten und dunkeln eine nicht benutzte
+Linse ab.
+
 ## Projekt mitnehmen
 
 **Datei → Projekt exportieren …** (`Strg+Umschalt+E`) kopiert alles Berechnete in

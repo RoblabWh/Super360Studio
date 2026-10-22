@@ -247,8 +247,15 @@ def haelften(maske: np.ndarray | None) -> tuple:
             np.ascontiguousarray(maske[:, SPLIT_X:2 * SPLIT_X]))
 
 
-def vorschau(img_bgr: np.ndarray, maske: np.ndarray | None) -> np.ndarray:
-    """Kamerabild mit den gesperrten Drohnenteilen magenta, den nutzbaren Kreis gelb."""
+def vorschau(img_bgr: np.ndarray, maske: np.ndarray | None, lage: dict | None = None,
+             nur: int = -1) -> np.ndarray:
+    """Kamerabild mit den gesperrten Drohnenteilen magenta, den nutzbaren Kreis gelb.
+
+    ``lage`` aus ``colorizer.linsen_lage``: kopfueber liegende Haelften werden
+    aufrecht gedreht und beide Linsen beschriftet (vorne/hinten). ``nur`` 0
+    oder 1 dunkelt die Linse ab, die nicht zaehlt.
+    """
+    from core.colorizer import aufrecht  # noqa: PLC0415 - Kreis colorizer <-> hier
     out = img_bgr.copy()
     if maske is not None:
         out[maske] = (0.4 * out[maske] + 0.6 * np.array([255, 0, 255])).astype(np.uint8)
@@ -256,6 +263,18 @@ def vorschau(img_bgr: np.ndarray, maske: np.ndarray | None) -> np.ndarray:
     for li in range(2):
         cv2.circle(out, (int(_CIRCLE_C) + li * SPLIT_X, int(_CIRCLE_C)), r,
                    (0, 255, 255), 2, cv2.LINE_AA)
+    if nur in (0, 1):
+        sl = slice((1 - nur) * SPLIT_X, (2 - nur) * SPLIT_X)
+        out[:, sl] = (out[:, sl] * 0.3).astype(np.uint8)
+    if lage is not None:
+        out = aufrecht(out, lage["kopfueber"])
+        for li in range(2):
+            text = f"Linse {li} - {'vorne' if li == lage['vorne'] else 'hinten'}"
+            if nur in (0, 1) and li != nur:
+                text += " (nicht benutzt)"
+            for farbe, dicke in (((0, 0, 0), 8), ((255, 255, 255), 3)):
+                cv2.putText(out, text, (li * SPLIT_X + 40, 80), cv2.FONT_HERSHEY_SIMPLEX,
+                            2.0, farbe, dicke, cv2.LINE_AA)
     return out
 
 
@@ -324,5 +343,10 @@ if __name__ == "__main__":
     assert fuer_bag(b) is fuer_bag(b), "Zwischenspeicher greift nicht"
     v = vorschau(flug(0), m)
     assert v.shape == (H, W, 3) and v[700, 200, 1] < 10 < 150 < v[700, 200, 0], v[700, 200]
-    print("== Test 4: Zwischenspeicher und Vorschau")
+    v = vorschau(flug(0), m, {"vorne": 1, "hinten": 0, "kopfueber": (True, False)})
+    # Linse 0 gedreht: das Motorgehaeuse liegt jetzt punktgespiegelt um ihre Mitte
+    assert v[H - 1 - 700, SPLIT_X - 1 - 200, 1] < 10 < 150 < v[H - 1 - 700, SPLIT_X - 1 - 200, 0]
+    v = vorschau(flug(0), m, nur=1)
+    assert v[700, 200].max() < 255 * 0.3 + 1, "nicht benutzte Linse nicht abgedunkelt"
+    print("== Test 4: Zwischenspeicher und Vorschau (gedreht, abgedunkelt)")
     print("drohnenmaske SELFTEST OK")
