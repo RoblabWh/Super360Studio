@@ -644,9 +644,8 @@ die Geometrie die Karte selbst:
    den Linsen. Frames werden nach Bewegung gewählt (0,3 m oder 8°).
 3. **Maske je Bild**: nur Pixel, hinter denen die Karte eine Oberfläche hat; Onboard
    zusätzlich Bildkreis, Helligkeitsfenster und Himmelssaum aus dem Abschnitt
-   **Einfärbung (360°-Kamera)** und die
-   **Drohnenteile** — Motoren und Arme stehen fest im Bild und streuen zeitlich kaum
-   (gemessen 2,0 % und 2,6 % des Bildkreises).
+   **Einfärbung (360°-Kamera)** und, mit dem Haken **Drohnenteile ausblenden**, dieselbe
+   Drohnenmaske wie beim Einfärben (s. „Drohnenteile im Bild“).
 4. **Training** in einem eigenen Interpreter mit torch und gsplat
    (`scripts/splat_train.py`). Danach wird je Gaussian aufsummiert, wie viel sie zu den
    Bildern beigetragen hat; unter einem halben Pixel gilt sie als ungesehen, ihre
@@ -874,6 +873,12 @@ Gütezeile im Protokoll, und die Warnung nennt den Flug, der sie auslöst. Ebens
 eines Flugs nicht mehr am Ort, wird ohne ihn geprüft bzw. kalibriert, mit einer
 Protokollzeile.
 
+Prüfung und Kalibrierung lassen die Drohnenteile weg, solange **Drohnenteile
+ausblenden** gesetzt ist (s. „Drohnenteile im Bild“). An fünf Flügen verschob das die
+gefundene Lage um 0,5–1,7°; die Farbstreuung derselben Punkte über sieben Frames
+änderte sich dabei um −1,4 % bis +0,2 % — kein messbarer Gewinn, aber auch kein
+Verlust.
+
 Genauer als das braucht die Kalibrierung nicht zu sein. Unterhalb von etwa 0,5°
 ändert eine Verschiebung die Farbqualität nur noch um Bruchteile eines Prozents,
 und der Hebelarm zwischen Kamera und Lidar ist bei diesem Aufbau messbar null.
@@ -903,6 +908,28 @@ dann nur, wenn es für den Punkt keine andere gibt; **Standardwerte** setzt die 
 Nachtflug eingestellten Werte. **Blaumaske zeigen** (auch unter **Ablauf →
 Einfärbung (360°-Kamera)**, mit Bag immer frei) markiert im aktuellen Kamerabild
 magenta, was als Blaulicht gilt.
+
+### Drohnenteile im Bild
+
+Arme, Motoren, Kabel, Akku und die Kamerahalterung stehen in jedem Kamerabild an
+derselben Stelle. Ohne Maske färben sie die Punkte dahinter — als Streifen, die
+von der Flugbahn aus in festen Richtungen über Boden und Wände laufen. Mit
+**Drohnenteile ausblenden** (Vorgabe an) werden Proben dort verworfen; ein Punkt,
+den in allen Frames nur die Drohne verdeckt, bleibt ungefärbt statt drohnenfarben.
+
+Die Maske wird je Bag automatisch bestimmt (1–3 s, danach für den Programmlauf
+gemerkt): aus bis zu 80 Frames, zwischen denen sich die Drohne mindestens 0,3 m
+bewegt oder 8° gedreht hat, gilt als Drohne, was in fast jedem Frame dasselbe
+Muster zeigt — gemessen als lokale Korrelation gegen das Median-Bild, die sich um
+wechselnde Helligkeit nicht kümmert. Flache Innenflächen (schwarze Motorgehäuse)
+werden mitgefüllt, dazu 8 px Saum. An sechs Flügen (Tag, Nacht mit Blaulicht,
+innen von Hand getragen) waren das 3–8 % des nutzbaren Bildkreises, mit dem von
+Hand gehaltenen Akkukabel 11 %. **Zeigen** (auch **Ablauf → Einfärbung (360°-Kamera)
+→ Drohnenmaske zeigen**) markiert die Maske im aktuellen Kamerabild magenta, den
+nutzbaren Bildkreis gelb. Stand die Drohne den ganzen Flug (mehr als 25 % des Bildes
+starr) oder gibt es weniger als 15 Frames mit Bewegung, gibt es keine Maske; das
+Protokoll sagt es. Der Haken gilt ebenso für die Kamera-Kalibrierung, die
+Extrinsik-Prüfung und den Onboard-Splat.
 
 ## Projekt mitnehmen
 

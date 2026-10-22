@@ -532,35 +532,12 @@ def datensatz_maeander(ordner: str, ak: dict, punkte: np.ndarray, cams, bild_ord
             "abdeckung": float(np.mean(anteile)), "t_lo": t_lo, "t_hi": t_hi, **info}
 
 
-def _starre_pixel(proben: list, kreis: np.ndarray) -> np.ndarray | None:
-    """Pixel, die sich ueber den Flug nicht aendern: Arme, Motoren, Kabel.
-
-    Gemessen an 09-08 12-53-52 ueber 40 Frames: die Drohnenteile liegen fest
-    im Bild und streuen zeitlich kaum (Motoren: Streuung 0,6–3,4 bei mittlerer
-    Helligkeit 2,5–4 — schwarz, eine untere Helligkeitsgrenze verliert sie),
-    der Boden darunter streut um 40. Der ausgebrannte Himmel streut auch nicht,
-    ist aber hell und faellt ueber die obere Grenze heraus. So bleiben 2,0 %
-    (Linse 0) und 2,6 % (Linse 1) des Bildkreises. Aus hoechstens 40 Bildern
-    auf Viertelgroesse.
-    """
-    import cv2  # noqa: PLC0415
-    if len(proben) < 10:
-        return None
-    g = np.stack(proben).astype(np.float32)
-    sd, mw = g.std(0), g.mean(0)
-    starr = (sd < 6.0) & (mw < 235.0) & kreis
-    if starr.mean() > 0.3 * max(kreis.mean(), 1e-6):
-        return None            # zu viel: die Drohne stand wohl, keine Aussage
-    starr = cv2.dilate(starr.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-    return starr
-
-
 def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
                       calib_json: str, T_imu_cam0: np.ndarray, bmin: int = 20,
                       bmax: int = 235, sky_clip: int = 250, sky_grow: int = 4,
                       max_bilder: int = 300, seite: int = 640, min_weg: float = 0.3,
                       min_dreh_grad: float = 8.0, max_weite: float = 60.0,
-                      min_weite: float = 0.5, halte_jedes: int = 0,
+                      min_weite: float = 0.5, halte_jedes: int = 0, drohne: bool = True,
                       param: dict | None = None, progress=None, cancel=None,
                       log=None) -> dict:
     """Datensatz aus der 360°-Kamera an Bord.
@@ -571,11 +548,12 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
     Sekunde im Schwebeflug waeren dasselbe Bild zwanzigmal —, hoechstens
     ``max_bilder``. Je Fisheye fuenf Wuerfelseiten zu 90°, jede aus dem Zentrum
     ihrer Linse, maskiert wie beim Einfaerben: Bildkreis mit Randzonen-Guard,
-    Helligkeitsfenster, Himmelssaum, dazu starre Drohnenteile.
+    Helligkeitsfenster, Himmelssaum und mit ``drohne`` die starren
+    Drohnenteile (:mod:`core.drohnenmaske`, je Abschnitt aus seinem Bag).
     """
     import cv2  # noqa: PLC0415
     from PIL import Image  # noqa: PLC0415
-    from scipy.spatial.transform import Rotation  # noqa: PLC0415
+    from core import drohnenmaske  # noqa: PLC0415
     from core.colorizer import _blown_mask, _in_circle  # noqa: PLC0415
     from core.stitcher import SPLIT_X, DoubleSphereCamera  # noqa: PLC0415
 
@@ -585,24 +563,9 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
     linsen = ((cam0, np.eye(4)), (cam1, np.asarray(T01, float)))
 
     # --- Frames waehlen
-    wahl = []
-    for ti, (bag, von, bis) in enumerate(teile):
-        st = bag.camera_stamps()
-        if len(st) == 0 or bis <= von:
-            continue
-        j0, j1 = np.searchsorted(st, [float(rec.stamps[von]), float(rec.stamps[bis - 1])])
-        letzte = None
-        for fidx in range(int(j0), int(j1)):
-            T = rec.interpolate_pose(float(st[fidx]))
-            if T is None:
-                continue
-            if letzte is not None:
-                weg = np.linalg.norm(T[:3, 3] - letzte[:3, 3])
-                dreh = np.degrees(Rotation.from_matrix(letzte[:3, :3].T @ T[:3, :3]).magnitude())
-                if weg < min_weg and dreh < min_dreh_grad:
-                    continue
-            wahl.append((ti, fidx, T))
-            letzte = T
+    wahl = [(ti, fidx, T) for ti, (bag, von, bis) in enumerate(teile)
+            for fidx, T in drohnenmaske.bewegte_frames(rec, bag.camera_stamps(), von, bis,
+                                                       min_weg, min_dreh_grad)]
     if not wahl:
         raise RuntimeError("Keine Kamera-Frames mit Pose — passt das Bag zur Karte?")
     if len(wahl) > max_bilder:
@@ -628,26 +591,16 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
             seiten.append((li, name, R4, np.ascontiguousarray(uv[..., 0]),
                            np.ascontiguousarray(uv[..., 1]), geo))
 
-    # --- starre Drohnenteile, je Linse auf Viertelgroesse
-    proben = ([], [])
-    for k in np.linspace(0, len(wahl) - 1, min(40, len(wahl))).round().astype(int):
-        ti, fidx, _ = wahl[k]
-        roh = teile[ti][0].read_camera(fidx)
-        for li in range(2):
-            h = roh[:, li * SPLIT_X:(li + 1) * SPLIT_X]
-            proben[li].append(cv2.cvtColor(cv2.resize(h, (SPLIT_X // 4, h.shape[0] // 4)),
-                                           cv2.COLOR_BGR2GRAY))
-    ky, kx = np.mgrid[0:proben[0][0].shape[0], 0:proben[0][0].shape[1]] * 4.0 + 2.0
-    kreis = _in_circle(np.stack([kx.ravel(), ky.ravel()], 1)).reshape(kx.shape)
+    # --- starre Drohnenteile je Abschnitt, (Linse 0, Linse 1)
     starr = []
-    for li in range(2):
-        s = _starre_pixel(proben[li], kreis)
-        if s is not None:
-            s = cv2.resize(s.astype(np.uint8), (SPLIT_X, proben[li][0].shape[0] * 4),
-                           interpolation=cv2.INTER_NEAREST) > 0
-            if log is not None:
-                log(f"Linse {li}: {s.mean() * 100:.1f} % des Bildes als Drohnenteil maskiert.")
-        starr.append(s)
+    for ti, e in enumerate(drohnenmaske.fuer_teile(rec, teile, cancel=cancel) if drohne
+                           else [None] * len(teile)):
+        starr.append(drohnenmaske.haelften(None if e is None else e["maske"]))
+        if e is not None and log is not None:
+            wo = f"Abschnitt {ti + 1}: " if len(teile) > 1 else ""
+            log(f"{wo}keine Drohnenmaske — {e['grund']}." if e["grund"] else
+                f"{wo}Drohnenteile gesperrt: Linse 0 {e['anteil'][0] * 100:.1f} %, "
+                f"Linse 1 {e['anteil'][1] * 100:.1f} % des Bildkreises.")
 
     # --- Anker nach x sortiert: je Frame nur die Umgebung projizieren
     pos = ak["pos"]
@@ -674,8 +627,8 @@ def datensatz_onboard(ordner: str, ak: dict, punkte: np.ndarray, rec, teile,
             m = geo & (luma >= bmin) & (luma <= bmax)
             if himmel[li] is not None:
                 m &= cv2.remap(himmel[li].astype(np.uint8), mx, my, cv2.INTER_NEAREST) == 0
-            if starr[li] is not None:
-                m &= cv2.remap(starr[li].astype(np.uint8), mx, my, cv2.INTER_NEAREST) == 0
+            if starr[ti][li] is not None:
+                m &= cv2.remap(starr[ti][li].astype(np.uint8), mx, my, cv2.INTER_NEAREST) == 0
             T_wf = T_wi @ T_imu_cam0 @ linsen[li][1] @ R4
             vm = np.linalg.inv(T_wf)
             if m.mean() < 0.02:

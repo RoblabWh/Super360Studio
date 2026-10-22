@@ -1,7 +1,8 @@
 """360°-Einfärbung (Mixin des Hauptfensters).
 
 Schreibt am Hauptfenster: _blue_widgets, _btn_blue_defaults, _btn_blue_preview,
-_btn_colorize, _chk_blue, _chk_lens, _lbl_blue_band, _overlay_dialogs,
+_btn_colorize, _btn_drohne, _chk_blue, _chk_drohne, _chk_lens, _lbl_blue_band,
+_overlay_dialogs,
 _sld_blue_hi, _sld_blue_lo, _sld_blue_neutral, _sld_blue_sat, _sld_blue_val,
 _sld_bmax, _sld_bmin, _spin_edge, _spin_kframes, _spin_sky.
 """
@@ -96,6 +97,19 @@ class EinfaerbungMixin:
             "durchrutscht und Baumkronen weiß überzieht. 0 schaltet die Sperre ab.")
         self._spin_sky.valueChanged.connect(self._on_setting_changed)
         form.addRow("Himmelssaum:", self._spin_sky)
+
+        # Arme, Motoren, Kabel: liegen fest im Bild, egal wohin die Drohne fliegt
+        self._chk_drohne = QCheckBox("Drohnenteile ausblenden")
+        self._chk_drohne.setChecked(True)
+        self._chk_drohne.setToolTip(
+            "Was die Kamera von der Drohne selbst sieht (Arme, Motoren, Kabel,\n"
+            "Halterung), steht in jedem Frame an derselben Stelle. Diese Stellen\n"
+            "werden aus den Frames des Fluges automatisch gefunden und liefern\n"
+            "keine Farbe. Gilt auch für die Kamera-Kalibrierung und den\n"
+            "Onboard-Splat.")
+        self._chk_drohne.toggled.connect(self._on_setting_changed)
+        self._btn_drohne = self._befehlsknopf("drohnenmaske")
+        form.addRow(knopfzeile(self._chk_drohne, self._btn_drohne))
 
         # Linsenrand: dort ist das Bild vignettiert und kippt ins Gruenblaue,
         # an der Grenze der beiden Fisheyes entstehen daraus sichtbare Kanten.
@@ -205,6 +219,40 @@ class EinfaerbungMixin:
         self._overlay_dialogs.append(dlg)
         dlg.show()
 
+    def _on_drohnenmaske_clicked(self) -> None:
+        """Die automatisch gefundenen Drohnenteile im aktuellen Kamerabild zeigen."""
+        if self._bag is None:
+            return
+        from core import drohnenmaske
+        frame_idx = self._aktueller_frame()
+        bag, rec = self._bag, self._rec
+        von, bis = 0, None
+        if rec is not None and self._parts:
+            # zusammengeführt: die Scans des Flugs, aus dessen Bag die Bilder kommen
+            teil = next((p for p in self._parts if p[0].bag_path == bag.bag_path), None)
+            if teil is None:
+                rec = None
+            else:
+                von, bis = int(teil[1]), min(int(teil[2]), int(rec.n_scans))
+
+        def job(progress_cb, cancel, log_cb):
+            progress_cb(0.1, "Suche die Drohnenteile im Kamerabild …")
+            e = drohnenmaske.fuer_bag(bag, rec, von, bis, cancel=cancel)
+            return e, drohnenmaske.vorschau(bag.read_camera(frame_idx), e["maske"])
+
+        def on_done(res) -> None:
+            e, bild = res
+            if e["grund"]:
+                text = f"keine Maske — {e['grund']}"
+            else:
+                text = (f"gesperrt Linse 0 {100.0 * e['anteil'][0]:.1f} %, Linse 1 "
+                        f"{100.0 * e['anteil'][1]:.1f} % des nutzbaren Bildkreises "
+                        f"(gelb), gefunden in {e['frames']} Frames")
+            self._log(f"Drohnenmaske: {text}.")
+            self._zeige_bild(f"Drohnenmaske — Frame {frame_idx}: {text}", bild)
+
+        self._start_worker("Suche die Drohnenteile …", job, on_done)
+
     def _onboard_kontext(self) -> dict:
         """Extrinsik, Abschnitte und Maskenwerte für einen Lauf mit den Onboard-Bildern.
 
@@ -214,7 +262,8 @@ class EinfaerbungMixin:
         T = self._extrinsic_from_spins()
         teile = list(self._parts) if self._parts else [(self._bag, 0, int(rec.n_scans))]
         masken = {"bmin": int(self._sld_bmin.value()), "bmax": int(self._sld_bmax.value()),
-                  "sky_grow": int(self._spin_sky.value())}
+                  "sky_grow": int(self._spin_sky.value()),
+                  "drohne": bool(self._chk_drohne.isChecked())}
         return {"T": T, "teile": teile, "masken": masken}
 
     def _on_colorize_clicked(self) -> None:
@@ -245,6 +294,7 @@ class EinfaerbungMixin:
             blue_filter=bool(self._chk_blue.isChecked()),
             blue_neutral=float(self._sld_blue_neutral.value()) / 100.0,
             **self._blue_args(),
+            drone_mask=bool(self._chk_drohne.isChecked()),
             T_imu_cam0=T)
         rec, bag, calib = self._rec, self._bag, self._calib
         parts = self._parts
@@ -261,6 +311,7 @@ class EinfaerbungMixin:
             progress_cb(0.01, "Prüfe Extrinsik …")
             try:
                 chk = colorizer.check_extrinsic(rec, bag, calib, T, cancel=cancel,
+                                                drone_mask=params.drone_mask,
                                                 **pruef_weiter)
             except RuntimeError as exc:
                 log_cb(f"Extrinsik-Prüfung übersprungen: {exc}")
@@ -301,6 +352,16 @@ class EinfaerbungMixin:
         wo = f"GPU ({res['gpu']})" if res.get("gpu") else "CPU"
         self._log(f"Einfärbung fertig: {_fmt_int(n_valid)} Punkte gültig "
                   f"({100.0 * frac:.1f} %), gerechnet auf {wo}.")
+        for teil, e in enumerate(res.get("drohnenmaske") or (), start=1):
+            wo = f" (Abschnitt {teil})" if len(res["drohnenmaske"]) > 1 else ""
+            if e["grund"]:
+                self._log(f"Drohnenmaske{wo}: keine — {e['grund']}.")
+            else:
+                self._log(f"Drohnenmaske{wo}: Linse 0 {100.0 * e['anteil'][0]:.1f} %, "
+                          f"Linse 1 {100.0 * e['anteil'][1]:.1f} % des Bildkreises gesperrt.")
+        n_drohne = int(res.get("n_drone_blocked", 0))
+        if n_drohne:
+            self._log(f"Drohnenteile: {_fmt_int(n_drohne)} Farbproben verworfen.")
         n_sky = int(res.get("n_sky_blocked", 0))
         if n_sky:
             self._log(f"Himmelssaum-Sperre: {_fmt_int(n_sky)} Farbproben verworfen "

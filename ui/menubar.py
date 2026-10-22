@@ -186,6 +186,11 @@ _TABELLE = (
     Befehl("blaumaske", "Blaumaske zeigen", "_on_blue_preview_clicked", _M_EINFAERBUNG, "",
            "Markiert im aktuellen Kamerabild magenta, was als Blaulicht gilt.",
            braucht=("bag",), frei_bei_busy=True),
+    Befehl("drohnenmaske", "Drohnenmaske zeigen", "_on_drohnenmaske_clicked",
+           _M_EINFAERBUNG, "",
+           "Markiert im aktuellen Kamerabild magenta, was als Drohnenteil gilt\n"
+           "und beim Einfärben ausgeblendet wird — automatisch gefunden.",
+           braucht=("bag",), knopf="Zeigen"),
     Menue(_M_MAEANDER),
     Befehl("meander_auto", "Automatisch: ausrichten bis zur Farbe", "_on_meander_auto",
            _M_MAEANDER, "",
@@ -399,7 +404,7 @@ if __name__ == "__main__":
            "measure", "rviz_start", "rviz_stop", "about"}
     NEU = {"merge_auto", "merge_icp", "blaumaske", "meander_auto", "meander_align",
            "meander_optik", "meander_fein", "meander_fenster", "splat_pruefen",
-           "rviz_replay", "teile_pruefen"}
+           "rviz_replay", "teile_pruefen", "drohnenmaske"}
     KUERZEL = {"open": "Ctrl+O", "open_project": "Ctrl+Shift+P", "merge": "Ctrl+Shift+O",
                "project_export": "Ctrl+Shift+E", "project_import": "Ctrl+I",
                "export_ply": "Ctrl+E", "screenshot": "Ctrl+P", "quit": "Ctrl+Q",
@@ -421,7 +426,7 @@ if __name__ == "__main__":
         "splat": {"splat_meander", "splat_onboard", "splat_gemeinsam"},
     }
 
-    assert len(ALT) == 35 and len(NEU) == 11 and len(KUERZEL) == 15
+    assert len(ALT) == 35 and len(NEU) == 12 and len(KUERZEL) == 15
     assert set(BEFEHLE) == ALT | NEU, sorted(set(BEFEHLE) ^ (ALT | NEU))
     assert len(_TABELLE) - len(BEFEHLE) == len({m.pfad for m in _TABELLE
                                                 if isinstance(m, Menue)})

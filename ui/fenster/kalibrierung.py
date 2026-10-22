@@ -137,11 +137,13 @@ class KalibrierungMixin:
         # zusammengeführt: Frame-Paare aus jedem Flug mit dessen Kamera
         teile = self._kalibrier_teile()
         weiter = {"parts": teile} if teile else {}
+        # dieselbe Drohnenmaske wie beim Einfärben (Haken im Abschnitt Einfärbung)
+        drohne = bool(self._chk_drohne.isChecked())
 
         def job(progress_cb, cancel, log_cb):
             return colorizer.auto_calibrate(rec, bag, calib, T_init=T_init,
                                             progress_cb=progress_cb, cancel=cancel,
-                                            **weiter)
+                                            drone_mask=drohne, **weiter)
 
         def on_done(result) -> None:
             T, score = result

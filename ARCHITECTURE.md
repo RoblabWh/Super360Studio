@@ -27,6 +27,7 @@ Super360Studio/
     colorizer.py         # Punktwolken-Einfärbung aus Dual-Fisheye, Helligkeits- und Himmelsfilter,
                          # Extrinsik prüfen und grob kalibrieren
     colorizer_gpu.py     # dieselbe Einfärbung auf der Grafikkarte (OpenCL), bitgleich zur CPU
+    drohnenmaske.py      # starre Drohnenteile im Kamerabild finden (Einfärben, Kalibrierung, Splat)
     ebenen.py            # Farbebenen-Dateien: lesen, schreiben, Temperatur, prüfen
     georef.py            # GPS-Qualitätsprüfung + Ausrichtung LIO-Trajektorie ↔ ENU, Export
     merge.py             # zwei Aufzeichnungen ausrichten (Lotausgleich, FGR+ICP) und zusammenschreiben
@@ -181,7 +182,7 @@ cache/<bag_dir_name>-<md5(abspath)[:8]>/
   gps.json              # nur in älteren Projekten: wird nicht mehr geschrieben und nie
                         # gelesen (Project.gps_json bleibt, der Projektexport nimmt sie mit)
   extrinsic.json        # {"T_imu_cam0": [[4x4]]} Kamera-Extrinsik (cam0 im IMU/Body-Frame)
-  settings.json         # zuletzt genutzte Einstellungen (47 Schlüssel, s. ui/fenster/einstellungen.py)
+  settings.json         # zuletzt genutzte Einstellungen (48 Schlüssel, s. ui/fenster/einstellungen.py)
   exploration.json      # Explorationsgrad des Bags (s. core/exploration.py); ohne Grad
                         # {"keine_daten": Hinweis}, so auch jede zusammengeführte Karte
   meander/              # Arbeitsordner der Mäander-Pipeline (COLMAP-Modell, Bilder, Lage;
@@ -389,6 +390,8 @@ class ColorizeParams:
     blue_filter: bool = False     # Blaulicht-Proben zurückstellen; Bereich in
                                   # blue_hue_lo/_hi, blue_sat, blue_val, blue_least,
                                   # blue_neutral (Restblau Richtung Grau ziehen)
+    drone_mask: bool = True       # Proben auf starren Drohnenteilen verwerfen
+                                  # (core/drohnenmaske.py, je Abschnitt aus seinem Bag)
     T_imu_cam0: np.ndarray = ...  # 4×4, Default aus extrinsic.json bzw. Identität
 
 def colorize(rec: Recording, bag: BagReader, calib_json: str, params: ColorizeParams,
@@ -402,10 +405,11 @@ def colorize(rec: Recording, bag: BagReader, calib_json: str, params: ColorizePa
     # cam0 projizieren, wo invalid → in cam1 (T_cam1_cam0) projizieren;
     # Bilinear sampeln (cv2.remap auf Punktlisten oder Gather), Grauwert prüfen
     # (brightness_min<=g<=brightness_max UND im Fisheye-Kreis, Radius<=740 px um Zentrum
-    # UND ausserhalb des Himmelssaums, s.u.);
+    # UND ausserhalb des Himmelssaums, s.u., UND nicht auf einem Drohnenteil);
     # je Punkt gewinnt der MEDIAN aller gültigen Proben. colors.bin (RGB!), valid.bin,
-    # meta.json schreiben.
-    # return {"n_valid": ..., "frac_valid": ..., "n_sky_blocked": ..., "n_sky_outvoted": ...}
+    # meta.json schreiben (dazu drone_mask, drohnenmaske je Abschnitt, n_drone_blocked).
+    # return {"n_valid": ..., "frac_valid": ..., "n_sky_blocked": ..., "n_sky_outvoted": ...,
+    #         "n_drone_blocked": ..., "drohnenmaske": [{"anteil", "frames", "grund"}]}
 
 def _blown_mask(img_half, clip: int, grow: int) -> np.ndarray | None:
     # Pixel mit min(B,G,R) >= clip sind ausgebrannt, um `grow` px geweitet.
@@ -493,7 +497,7 @@ def overlay_preview(rec, bag, calib_json, T_imu_cam0, frame_idx: int,
     # Lidar-Punkte (Tiefe→Turbo-Colormap) übergezeichnet → für Extrinsik-Justage.
 
 def check_extrinsic(rec, bag, calib_json, T, frames=None, cancel=None,
-                    parts=None) -> dict:
+                    parts=None, drone_mask=True) -> dict:
     # Kurzer Hillclimb (10/3/1°) ab T. Bleibt er stehen, sitzt T auf einem Gipfel
     # der Foto-Konsistenz; läuft er weg, ist die gespeicherte Extrinsik verdreht.
     # {"score", "best_score", "best_T", "dist_deg", "suspect"};
@@ -503,7 +507,8 @@ def check_extrinsic(rec, bag, calib_json, T, frames=None, cancel=None,
     # suspect, sobald ein Flug die Schwelle reißt, die Werte vom schlechtesten.
 
 def auto_calibrate(rec, bag, calib_json, T_init=None, frames: list[int] = None,
-                   progress_cb=None, cancel=None, parts=None) -> tuple[np.ndarray, float]:
+                   progress_cb=None, cancel=None, parts=None,
+                   drone_mask=True) -> tuple[np.ndarray, float]:
     # Grobe Rotationssuche (Translation 0): volles Gitter (30°, dazu Startwerte für die
     # kopfüber montierte Kamera) → beste 5 → _hillclimb mit 10°/3°/1°.
     # Score = Foto-Konsistenz (_PhotoScoreContext): ZNCC der Grauwerte derselben
@@ -513,6 +518,7 @@ def auto_calibrate(rec, bag, calib_json, T_init=None, frames: list[int] = None,
     # Kamera seines Bags (_teil_score_frames, Paare nur innerhalb eines Flugs).
     # Rückgabe (T_imu_cam0, score). Ehrlich bleiben: score mitliefern, UI warnt
     # unter 0,30 (_AUTOCAL_WEAK_SCORE in ui/fenster/kalibrierung.py).
+    # drone_mask (beide): Proben auf Drohnenteilen zählen im Score nicht.
 
 def _hillclimb(ctx, start_rot, start_score, max_iter, cancel, schritt_cb=None)
     # Koordinaten-Hillclimb über Gier/Nick/Roll mit 10/3/1°, gemeinsam für
@@ -776,7 +782,8 @@ def ansichten_aus_colmap(cams, A, b) -> (viewmats (V,4,4), {"massstab","abweichu
 def entzerrung(model, params, size, bild_groesse, skala) -> (map_x, map_y, K, gueltig)
 def abdeckung(pos, voxel, viewmat, K, W, H, min_weite=0) -> bool (H,W)
 def datensatz_maeander(ordner, ak, cams, bild_ordner, A, b, temperatur=None, halte_jedes=0, …)
-def datensatz_onboard(ordner, ak, rec, teile, calib_json, T_imu_cam0, bmin, bmax, …)
+def datensatz_onboard(ordner, ak, rec, teile, calib_json, T_imu_cam0, bmin, bmax, …,
+                      drohne=True)          # Drohnenteile aus core/drohnenmaske.py
 def datensatz_gemeinsam(ordner, ak, punkte, maeander={…}, onboard={…}, abbildung=None, …)
 def trainieren(python, ordner, progress, cancel, log, alle_bilder=False) -> {"bericht","pruefung"}
 def punkt_farben(ordner, n_punkte) -> {"rgb","maske"[, "temperatur"]}
@@ -1195,7 +1202,7 @@ Einstellung `sections`, samt den einklappbaren Unterblöcken.
 | karte | 2 · Karte (FAST-LIO2) | offen | projekt | Konfiguration (whs_dense.yaml „Maximal dicht“, mid360.yaml „Schnell“), Abspielrate 0,25–2,0, `Karte berechnen`, Kennzahlen |
 | extrinsik | 3 · Kamera-Kalibrierung | zu | kalibrierung | Gier/Nick/Roll/X/Y/Z (FeinRegler), `Automatisch kalibrieren (grob)` \| `Überlagerung prüfen`, `Extrinsik zurücksetzen` (mit Rückfrage, speichert) |
 | zusammen | 4 · Zusammenführen (optional) | zu | zusammenfuehren | `Zweiten Flug laden …`, Lage X/Y/Z/Gier, `Automatisch ausrichten` \| `Nur fein ausrichten (ICP)`, `Zusammenführen` \| `Zweiten Flug verwerfen`, Haken `Zweiten Flug (orange) zeigen` |
-| einfaerbung | 5 · Einfärbung (360°-Kamera) | offen | einfaerbung | Helligkeit von/bis, Frames je Scan, Himmelssaum, Linse, Linsenrand; Haken `Blaulicht filtern` blendet den Unterblock Blaulicht ein (mit `Blaumaske zeigen`); `Einfärben` |
+| einfaerbung | 5 · Einfärbung (360°-Kamera) | offen | einfaerbung | Helligkeit von/bis, Frames je Scan, Himmelssaum, Haken `Drohnenteile ausblenden` mit `Zeigen`, Linse, Linsenrand; Haken `Blaulicht filtern` blendet den Unterblock Blaulicht ein (mit `Blaumaske zeigen`); `Einfärben` |
 | maeander | 6 · Mäander-Einfärbung | zu | maeander, maeander_justage | Flug wählen, Thermal-Haken, `Automatisch: ausrichten bis zur Farbe`, `Ausrichten` \| `Optik einmessen`, `Feinausrichten` \| `Einfärben`, Sichtbarkeits-Haken, `Im Fenster justieren …`, Lagetext; einklappbarer Unterblock Hauptpunkt |
 | splat | 7 · Gaussian Splat und Fusion | zu | splat | `GPU und Interpreter prüfen`, gemeinsame Parameter; Unterblöcke Mäanderflug, 360°-Kamera, Beide gemeinsam (`Fusionieren (ohne Splat)`, `Beide in einem Splat einfärben`) |
 | mesh | 8 · Mesh | zu | mesh | Mesh-Raster, Detail (Tiefe), Ränder kürzen, Hybrid |
@@ -1219,7 +1226,7 @@ Explorationsgrad neu berechnen, RViz-Wiedergabe ▸, Einstellungen auf Vorgabe,
 Installierte Teile prüfen) · **Hilfe**. 15 Kürzel (u. a. Ctrl+O, F5, F6, F7, M, R,
 Ctrl+B).
 
-`BEFEHLE` beschreibt jeden der 46 Befehle an einer Stelle (`Befehl`: schluessel,
+`BEFEHLE` beschreibt jeden der 47 Befehle an einer Stelle (`Befehl`: schluessel,
 text, handler, menue, kuerzel, tooltip, braucht, frei_bei_busy, schaltbar, signal,
 knopf, trenner). `baue(win)` legt Menü und Aktionen an, bevor die Seitenleiste
 entsteht, und scheitert laut, wenn dem Fenster ein Handler fehlt. Knöpfe der
@@ -1248,9 +1255,9 @@ ohne `ros` nicht nach einer Kartenberechnung, sondern meldet sie als nicht mögl
 
 ### Einstellungen (`ui/fenster/einstellungen.py`)
 
-Eine Tabelle `_EINSTELLUNGEN` mit allen 47 Schlüsseln der `settings.json` (Schlüssel,
+Eine Tabelle `_EINSTELLUNGEN` mit allen 48 Schlüsseln der `settings.json` (Schlüssel,
 Vorgabe, Bindung am Fenster, Lesart, Art); `_LESEN` und `_SCHREIBEN` setzen je
-Lesart um, `_DEFAULT_SETTINGS` (28 vorbelegte) ist daraus abgeleitet. Ohne Wirkung,
+Lesart um, `_DEFAULT_SETTINGS` (29 vorbelegte) ist daraus abgeleitet. Ohne Wirkung,
 aber weiter gelesen und gespeichert: `pano_width` (die Breite ist fest 1920),
 `meander_solo` und `mesh_stand` (immer mit der Vorgabe); sie bleiben, damit das
 Dateiformat stabil bleibt. Gespeichert wird bei jeder Änderung und beim Schließen in
