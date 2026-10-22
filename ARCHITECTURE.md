@@ -408,8 +408,12 @@ def colorize(rec: Recording, bag: BagReader, calib_json: str, params: ColorizePa
     # UND ausserhalb des Himmelssaums, s.u., UND nicht auf einem Drohnenteil);
     # je Punkt gewinnt der MEDIAN aller gültigen Proben. colors.bin (RGB!), valid.bin,
     # meta.json schreiben (dazu drone_mask, drohnenmaske je Abschnitt, n_drone_blocked).
+    # Zweiter Durchgang: Punkte, die keine Probe behielten und mindestens eine auf
+    # der Drohne hatten, nur aus Frames bei ±1,5/2,5/3,5 s (_fern_kandidaten,
+    # _teilaufzeichnung); CPU und GPU über dieselbe Funktion durchgang().
     # return {"n_valid": ..., "frac_valid": ..., "n_sky_blocked": ..., "n_sky_outvoted": ...,
-    #         "n_drone_blocked": ..., "drohnenmaske": [{"anteil", "frames", "grund"}]}
+    #         "n_drone_blocked": ..., "n_drone_nachgeholt": ..., "n_drone_ungefaerbt": ...,
+    #         "drohnenmaske": [{"anteil", "frames", "grund"}]}
 
 def _blown_mask(img_half, clip: int, grow: int) -> np.ndarray | None:
     # Pixel mit min(B,G,R) >= clip sind ausgebrannt, um `grow` px geweitet.

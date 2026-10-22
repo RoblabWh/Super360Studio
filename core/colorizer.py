@@ -39,6 +39,7 @@ from scipy.spatial.transform import Rotation
 from core.gemeinsam import pruefe_abbruch as _check_cancel
 from core.gemeinsam import write_json_atomic
 
+from core.recording import Recording
 from core.stitcher import SPLIT_X, DoubleSphereCamera, EquirectStitcher
 
 # Fisheye-Bildkreis-Pruefung (ARCHITECTURE: Radius <= 740 px um Zentrum 760/760)
@@ -147,6 +148,29 @@ def _scan_candidates(cam_stamps: np.ndarray, t_scan: float, k_frames: int,
                 if f not in cands:
                     cands.append(f)
     return cands
+
+
+def _fern_kandidaten(cam_stamps: np.ndarray, t_scan: float) -> list[int]:
+    """Frames bei +-1,5/2,5/3,5 s fuer Punkte, die nur die Drohne gesehen hat.
+
+    Die k zeitnaechsten Frames und die Konsens-Frames (+-0,8 s) zeigen die Drohne
+    fast in derselben Richtung; weiter weg hat sie sich gedreht oder bewegt.
+    """
+    out: list[int] = []
+    for t_off in _FERN_S:
+        for f in _candidate_frames(cam_stamps, t_scan + t_off, 0.25, 1):
+            if f not in out:
+                out.append(f)
+    return out
+
+
+def _teilaufzeichnung(rec, idx: np.ndarray) -> Recording:
+    """Nur die Punkte ``idx`` (aufsteigend) der Aufzeichnung, Scans und Posen bleiben."""
+    scan_of = np.searchsorted(rec.offsets, idx, side="right") - 1
+    offsets = np.zeros(rec.n_scans + 1, dtype=np.int64)
+    np.cumsum(np.bincount(scan_of, minlength=rec.n_scans), out=offsets[1:])
+    return Recording(np.asarray(rec.points[idx]), np.asarray(rec.intensity[idx]),
+                     offsets, rec.stamps, rec.poses, rec.meta, rec.gravity_level)
 
 
 def _blown_mask(img_half: np.ndarray, clip: int, grow: int) -> np.ndarray | None:
@@ -301,6 +325,8 @@ _CONSENSUS_SPREAD_S = 0.8
 # +-0,4 s treffen fast immer auch eine dunkle Phase, +-0,6 und +-1,2 s eine
 # andere Blickrichtung auf angestrahlte Flaechen.
 _BLUE_EXTRA_S = (-1.2, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 1.2)
+# Zweiter Durchgang fuer Punkte hinter Drohnenteilen, s. _fern_kandidaten
+_FERN_S = (-1.5, 1.5, -2.5, 2.5, -3.5, 3.5)
 
 # Rangfolge der Proben (Bitmaske, groesser = schlechter). Je Punkt zaehlen nur
 # die Proben der besten vorhandenen Stufe fuer den Median — schlechtere werden
@@ -411,6 +437,8 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     Bildkreis inkl. Randzonen-Guard, Distanz >= min_range, Grauwert im
     Helligkeitsfenster, ausserhalb des Himmelssaums s. :func:`_blown_mask`,
     mit ``drone_mask`` nicht auf einem Drohnenteil s. :mod:`core.drohnenmaske`).
+    Punkte, die so keine Probe behalten, weil die Drohne davor stand, holt ein
+    zweiter Durchgang aus Frames bei +-1,5 bis 3,5 s (:func:`_fern_kandidaten`).
     Der Median ueberstimmt einzelne Silhouetten-Fehlgriffe (Baumkrone/
     Dachkante sampelt Himmel durch Luecken), die beim frueheren
     Erster-Treffer-Verfahren dauerhaft in der Wolke landeten.
@@ -459,9 +487,6 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     else:
         drohne = [(None, None)] * len(teile)
     N = rec.n_points
-    S = rec.n_scans
-    colors = np.zeros((N, 3), dtype=np.uint8)
-    valid = np.zeros(N, dtype=np.uint8)
 
     bmin = float(params.brightness_min)
     bmax = float(params.brightness_max)
@@ -476,14 +501,6 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     blue_on = bool(params.blue_filter)
     blue_args = (float(params.blue_hue_lo), float(params.blue_hue_hi),
                  float(params.blue_sat), float(params.blue_val))
-    n_sky_blocked = 0
-    n_drone_blocked = 0
-    n_sky_outvoted = 0
-    n_edge_outvoted = 0
-    n_blue_outvoted = 0
-    n_blue_kept = 0          # Punkte, fuer die nur blaue Proben da waren
-    n_cam1 = 0               # Proben aus cam1 (Linsenwahl sichtbar machen)
-
     # kleiner LRU fuer kontiguierliche Frame-Haelften (Dekodierung cacht BagReader)
     halves: OrderedDict[int, tuple[np.ndarray, np.ndarray]] = OrderedDict()
 
@@ -521,30 +538,34 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
         if gpu_name is None and backend == "gpu":
             raise RuntimeError("Keine OpenCL-GPU gefunden (pyopencl installiert? "
                                "OpenCL-Treiber der Grafikkarte da?).")
-    if gpu_name is not None:
-        if progress_cb is not None:
-            progress_cb(0.0, f"Färbe auf der GPU ({gpu_name}) …")
-        colors, valid, st = colorizer_gpu.colorize_gpu(
-            rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu, params,
-            lambda cs, t: _scan_candidates(cs, t, params.k_frames, params.max_dt,
-                                           blue_on),
-            _inv_rigid, min(_CIRCLE_R, _COLOR_RMAX), len(_BLUE_EXTRA_S),
-            drohne=[e["maske"] for e in drohne_info] or None,
-            progress_cb=progress_cb,
-            cancel=cancel, check_cancel=_check_cancel)
-        n_valid = st["n_valid"]
-        n_sky_blocked, n_sky_outvoted = st["n_sky_blocked"], st["n_sky_outvoted"]
-        n_drone_blocked = st["n_drone_blocked"]
-        n_edge_outvoted, n_blue_outvoted = st["n_edge_outvoted"], st["n_blue_outvoted"]
-        n_blue_kept, n_cam1 = st["n_blue_kept"], st["n_cam1"]
-    else:
-        R_all = Rotation.from_quat(rec.poses[:, 3:7]).as_matrix()
-        n_valid = 0
+
+    def durchgang(rec_d, kandidaten, kmax: int, fortschritt):
+        """Ein Lauf ueber alle Scans von ``rec_d``, je Scan die Frames
+        ``kandidaten(cam_stamps, t_scan)`` (hoechstens ``kmax``).
+
+        Rueckgabe (colors RGB uint8 (n,3), valid uint8 (n,), gesperrt bool (n,)
+        — mindestens eine Probe lag auf der Drohne —, Zaehler).
+        """
+        if gpu_name is not None:
+            return colorizer_gpu.colorize_gpu(
+                rec_d, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu, params,
+                kandidaten, _inv_rigid, min(_CIRCLE_R, _COLOR_RMAX), kmax,
+                drohne=[e["maske"] for e in drohne_info] or None,
+                progress_cb=fortschritt, cancel=cancel, check_cancel=_check_cancel)
+        N_d, S_d = rec_d.n_points, rec_d.n_scans
+        colors = np.zeros((N_d, 3), dtype=np.uint8)
+        valid = np.zeros(N_d, dtype=np.uint8)
+        gesperrt = np.zeros(N_d, dtype=bool)
+        n_valid = n_sky_blocked = n_drone_blocked = n_sky_outvoted = 0
+        n_edge_outvoted = n_blue_outvoted = 0
+        n_blue_kept = 0          # Punkte, fuer die nur blaue Proben da waren
+        n_cam1 = 0               # Proben aus cam1 (Linsenwahl sichtbar machen)
+        R_all = Rotation.from_quat(rec_d.poses[:, 3:7]).as_matrix()
 
         ti = 0
-        for i in range(S):
+        for i in range(S_d):
             _check_cancel(cancel)
-            s, e = int(rec.offsets[i]), int(rec.offsets[i + 1])
+            s, e = int(rec_d.offsets[i]), int(rec_d.offsets[i + 1])
             if e <= s:
                 continue
             while ti + 1 < len(teile) and i >= teile[ti][2]:
@@ -552,21 +573,19 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
             cam_stamps = teil_stamps[ti]
             if len(cam_stamps) == 0:
                 continue
-            t_scan = float(rec.stamps[i])
-            # Konsens-Frames mit anderer Drohnenpose fuer den Median
-            cands = _scan_candidates(cam_stamps, t_scan, params.k_frames,
-                                     params.max_dt, blue_on)
+            t_scan = float(rec_d.stamps[i])
+            cands = kandidaten(cam_stamps, t_scan)
             if not cands:
                 continue
-            p_body = np.asarray(rec.points[s:e], dtype=np.float32)
+            p_body = np.asarray(rec_d.points[s:e], dtype=np.float32)
             p_world = p_body @ R_all[i].T.astype(np.float32) \
-                + rec.poses[i, 0:3].astype(np.float32)
+                + rec_d.poses[i, 0:3].astype(np.float32)
 
             sample_ok: list[np.ndarray] = []
             sample_col: list[np.ndarray] = []
             sample_bad: list[np.ndarray] = []
             for fidx in cands:
-                T_wi = rec.interpolate_pose(float(cam_stamps[fidx]))
+                T_wi = rec_d.interpolate_pose(float(cam_stamps[fidx]))
                 if T_wi is None:
                     continue
                 M = (T_cam0_imu @ _inv_rigid(T_wi)).astype(np.float32)
@@ -604,6 +623,7 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
                     # Drohnenteil: die Probe zeigt die Drohne, nie den Punkt
                     nicht_drohne = _not_blown(dr, uv)
                     n_drone_blocked += int((~nicht_drohne).sum())
+                    gesperrt[s + sel[~nicht_drohne]] = True
                     free = _not_blown(sky, uv)
                     n_sky_blocked += int((bright & ~free & nicht_drohne).sum())
                     keep = bright & free & nicht_drohne
@@ -665,8 +685,42 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
                 valid[gsel] = 1
                 n_valid += int(any_ok.sum())
 
-            if progress_cb is not None and (i % _PROGRESS_EVERY == 0 or i == S - 1):
-                progress_cb((i + 1) / S, f"Faerbe Scan {i + 1}/{S}")
+            if fortschritt is not None and (i % _PROGRESS_EVERY == 0 or i == S_d - 1):
+                fortschritt((i + 1) / S_d, f"Faerbe Scan {i + 1}/{S_d}")
+        return colors, valid, gesperrt, {
+            "n_valid": n_valid, "n_sky_blocked": n_sky_blocked,
+            "n_drone_blocked": n_drone_blocked, "n_sky_outvoted": n_sky_outvoted,
+            "n_edge_outvoted": n_edge_outvoted, "n_blue_outvoted": n_blue_outvoted,
+            "n_blue_kept": n_blue_kept, "n_cam1": n_cam1}
+
+    if gpu_name is not None and progress_cb is not None:
+        progress_cb(0.0, f"Färbe auf der GPU ({gpu_name}) …")
+    kmax = int(params.k_frames) + 2 + (len(_BLUE_EXTRA_S) if blue_on else 0)
+    colors, valid, gesperrt, st = durchgang(
+        rec, lambda cs, t: _scan_candidates(cs, t, params.k_frames, params.max_dt,
+                                            blue_on),
+        kmax, progress_cb)
+
+    # Hinter den Drohnenteilen: Punkte, deren Proben alle auf der Drohne lagen
+    # oder sonst durchfielen, aus Frames mit anderer Drohnenpose nachholen.
+    # Gemessen an vier Fluegen waren das 0,1-3 % der Punkte; ihre Farbe ohne
+    # Maske wich rund doppelt so weit von unabhaengigen Ansichten ab wie sonst.
+    nach = np.flatnonzero(gesperrt & (valid == 0))
+    n_nachgeholt = 0
+    if nach.size:
+        fort2 = None if progress_cb is None else (
+            lambda f, m: progress_cb(f, f"Hinter den Drohnenteilen: {m}"))
+        c2, v2, _, _ = durchgang(_teilaufzeichnung(rec, nach), _fern_kandidaten,
+                                 len(_FERN_S), fort2)
+        ok2 = v2 > 0
+        colors[nach[ok2]] = c2[ok2]
+        valid[nach[ok2]] = 1
+        n_nachgeholt = int(ok2.sum())
+    n_valid = st["n_valid"] + n_nachgeholt
+    n_sky_blocked, n_sky_outvoted = st["n_sky_blocked"], st["n_sky_outvoted"]
+    n_drone_blocked = st["n_drone_blocked"]
+    n_edge_outvoted, n_blue_outvoted = st["n_edge_outvoted"], st["n_blue_outvoted"]
+    n_blue_kept, n_cam1 = st["n_blue_kept"], st["n_cam1"]
 
     n_blue_neutral = 0
     if blue_on and float(params.blue_neutral) > 0.0:
@@ -692,6 +746,8 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
         "drohnenmaske": [{k: e[k] for k in ("anteil", "frames", "grund")}
                          for e in drohne_info],
         "n_drone_blocked": int(n_drone_blocked),
+        "n_drone_nachgeholt": n_nachgeholt,
+        "n_drone_ungefaerbt": int(nach.size) - n_nachgeholt,
         "lens_best": lens_best,
         "edge_r": edge_r,
         "blue_filter": blue_on,
@@ -727,6 +783,8 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     return {"n_valid": int(n_valid), "frac_valid": frac, "out_dir": out_dir,
             "n_sky_blocked": int(n_sky_blocked),
             "n_drone_blocked": int(n_drone_blocked),
+            "n_drone_nachgeholt": n_nachgeholt,
+            "n_drone_ungefaerbt": int(nach.size) - n_nachgeholt,
             "drohnenmaske": [{k: e[k] for k in ("anteil", "frames", "grund")}
                              for e in drohne_info],
             "n_sky_outvoted": int(n_sky_outvoted),
@@ -1326,7 +1384,6 @@ if __name__ == "__main__":
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from core.bag_reader import BagReader
     from core.project import Project
-    from core.recording import Recording
 
     EVID = ("/tmp/super360_modtests/"
             "colorizer")

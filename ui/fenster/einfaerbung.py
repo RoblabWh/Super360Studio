@@ -361,7 +361,10 @@ class EinfaerbungMixin:
                           f"Linse 1 {100.0 * e['anteil'][1]:.1f} % des Bildkreises gesperrt.")
         n_drohne = int(res.get("n_drone_blocked", 0))
         if n_drohne:
-            self._log(f"Drohnenteile: {_fmt_int(n_drohne)} Farbproben verworfen.")
+            self._log(f"Drohnenteile: {_fmt_int(n_drohne)} Farbproben verworfen; "
+                      f"{_fmt_int(int(res.get('n_drone_nachgeholt', 0)))} Punkte dahinter "
+                      f"aus Frames bei ±1,5–3,5 s gefärbt, "
+                      f"{_fmt_int(int(res.get('n_drone_ungefaerbt', 0)))} blieben ohne Farbe.")
         n_sky = int(res.get("n_sky_blocked", 0))
         if n_sky:
             self._log(f"Himmelssaum-Sperre: {_fmt_int(n_sky)} Farbproben verworfen "

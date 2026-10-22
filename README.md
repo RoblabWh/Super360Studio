@@ -914,8 +914,18 @@ magenta, was als Blaulicht gilt.
 Arme, Motoren, Kabel, Akku und die Kamerahalterung stehen in jedem Kamerabild an
 derselben Stelle. Ohne Maske färben sie die Punkte dahinter — als Streifen, die
 von der Flugbahn aus in festen Richtungen über Boden und Wände laufen. Mit
-**Drohnenteile ausblenden** (Vorgabe an) werden Proben dort verworfen; ein Punkt,
-den in allen Frames nur die Drohne verdeckt, bleibt ungefärbt statt drohnenfarben.
+**Drohnenteile ausblenden** (Vorgabe an) werden Proben dort verworfen. Punkte, die
+dadurch keine Probe mehr haben, holt ein zweiter Durchgang aus Frames bei ±1,5, ±2,5
+und ±3,5 s, in denen die Drohne anders steht; was auch dort nicht zu sehen ist,
+bleibt ungefärbt statt drohnenfarben.
+
+Gemessen an vier Flügen (09-08, Flug3, Nachtflug 09-19, OP-Saal): wo die Maske eine
+Farbe deutlich ändert, liegt sie danach näher an unabhängigen Ansichten desselben
+Punkts (mittlere Abweichung 58 → 27, 61 → 45, 64 → 44; nur bei Flug3 ohne Gewinn,
+dort sind es 0,05 % der Punkte). Der zweite Durchgang färbt 0,2–3 % der Punkte nach;
+deren Abweichung von den Nachbarpunkten sinkt von 40–74 auf 22–48 (normale Punkte
+17–33). Der Anteil gefärbter Punkte ist danach so hoch wie ohne Maske oder etwas
+höher. Kosten auf der GPU: 3–18 s mehr je Flug.
 
 Die Maske wird je Bag automatisch bestimmt (1–3 s, danach für den Programmlauf
 gemerkt): aus bis zu 80 Frames, zwischen denen sich die Drohne mindestens 0,3 m
