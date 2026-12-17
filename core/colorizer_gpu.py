@@ -2,8 +2,8 @@
 
 Gleiches Verfahren wie die CPU-Schleife in :func:`core.colorizer.colorize`,
 nur je Punkt ein OpenCL-Work-Item: Transformation in beide Kameras,
-Double-Sphere-Projektion, Farbe holen, Helligkeits-, Himmelssaum-, Rand- und
-Blautest, Rangfolge und Median ueber die Frames.
+Double-Sphere-Projektion, Farbe holen, Drohnenteil-, Helligkeits-, Himmelssaum-,
+Rand- und Blautest, Rangfolge und Median ueber die Frames.
 
 OpenCL statt CUDA, damit nichts gebaut werden muss: pyopencl kommt als fertiges
 pip-Paket, den OpenCL-Treiber bringt der Grafiktreiber mit (NVIDIA, AMD, Intel).
@@ -48,8 +48,8 @@ _SLOTS = 128               # Frames gleichzeitig auf der Karte (~2,4 GB)
 _BATCH_POINTS = 4_000_000  # Punkte je Kernel-Aufruf
 _DECODE_THREADS = min(12, os.cpu_count() or 4)
 # Zahl der Zaehler je Punkt (uchar): Saum gesperrt, Himmel/Blau/Rand
-# zurueckgestellt, nur blau, cam1-Proben
-_NSTAT = 6
+# zurueckgestellt, nur blau, cam1-Proben, auf der Drohne verworfen
+_NSTAT = 7
 
 _KERNEL = r"""
 #pragma OPENCL EXTENSION cl_khr_fp64 : enable
@@ -60,9 +60,11 @@ _KERNEL = r"""
 #define IMH %(IMH)d
 #define KMAX %(KMAX)d
 
+/* Maske je Frame: Bit 1 Himmelssaum, Bit 2 Drohnenteil (Maske des Bags) */
 __kernel void blown(__global const uchar* img, __global uchar* mask,
                     const ulong img_base, const ulong mask_base, const int clip,
-                    __global const int2* offs, const int noffs)
+                    __global const int2* offs, const int noffs,
+                    __global const uchar* drone, const ulong drone_base)
 {
     const int x = get_global_id(0), y = get_global_id(1);
     if (x >= IMW || y >= IMH) return;
@@ -74,6 +76,7 @@ __kernel void blown(__global const uchar* img, __global uchar* mask,
         __global const uchar* p = img + img_base + ((ulong)ny * IMW + nx) * 3;
         if (p[0] >= clip && p[1] >= clip && p[2] >= clip) { m = 1; break; }
     }
+    if (drone[drone_base + (ulong)y * IMW + x]) m |= 2;
     mask[mask_base + (ulong)y * IMW + x] = m;
 }
 
@@ -157,7 +160,8 @@ __kernel void colorize(
     __global const float* R01t01,      /* R01 (3x3 zeilenweise), t01 */
     __global const float* fp,          /* Parameter, s. _fparams */
     __global const float* bp,          /* Blaubereich */
-    const int flags,                   /* 1 lens_best, 2 sky_prefer, 4 blue, 8 blue_least */
+    const int flags,                   /* 1 lens_best, 2 sky_prefer, 4 blue, 8 blue_least,
+                                          16 nur Linse 0, 32 nur Linse 1 */
     const int n,
     __global uchar* out_rgb, __global uchar* out_valid, __global uchar* out_stat)
 {
@@ -170,7 +174,7 @@ __kernel void colorize(
     const int nc = scan_nc[sl];
 
     uchar cb[KMAX], cg[KMAX], cr[KMAX], bad[KMAX], ok[KMAX];
-    int n_blocked = 0, n_cam1 = 0;
+    int n_blocked = 0, n_cam1 = 0, n_drone = 0;
 
     for (int c = 0; c < nc; ++c) {
         ok[c] = 0;
@@ -186,8 +190,8 @@ __kernel void colorize(
         float u[2], v[2];
         int geo[2];
         geo[0] = rng_ok && ds_project(p0, p1, p2, cam, &u[0], &v[0]);
-        geo[0] = geo[0] && in_circle(u[0], v[0], rr);
-        const int need1 = (flags & 1) ? rng_ok : (!geo[0] && rng_ok);
+        geo[0] = geo[0] && in_circle(u[0], v[0], rr) && !(flags & 32);
+        const int need1 = (flags & 16) ? 0 : ((flags & 1) ? rng_ok : (!geo[0] && rng_ok));
         geo[1] = 0;
         if (need1) {
             const float q0 = p0 - R01t01[9], q1 = p1 - R01t01[10], q2 = p2 - R01t01[11];
@@ -202,13 +206,16 @@ __kernel void colorize(
         for (int lens = 0; lens < 2; ++lens) {
             if (!geo[lens]) continue;
             const int xoff = lens * HALF;
+            const int mu = clamp(convert_int(rint(u[lens])), 0, HALF - 1) + xoff;
+            const int mv = clamp(convert_int(rint(v[lens])), 0, IMH - 1);
+            const uchar mk = mask[mb + (ulong)mv * IMW + mu];
+            /* Drohnenteil: die Probe zeigt die Drohne, nie den Punkt */
+            if (mk & 2) { ++n_drone; continue; }
+            const int freep = (mk & 1) == 0;
             float fb, fg, fr;
             sample(img, ib, xoff, u[lens], v[lens], tab, &fb, &fg, &fr);
             const float g = 0.299f * fr + 0.587f * fg + 0.114f * fb;
             const int bright = (g >= bmin) && (g <= bmax);
-            const int mu = clamp(convert_int(rint(u[lens])), 0, HALF - 1) + xoff;
-            const int mv = clamp(convert_int(rint(v[lens])), 0, IMH - 1);
-            const int freep = mask[mb + (ulong)mv * IMW + mu] == 0;
             if (bright && !freep) ++n_blocked;
             if (!(bright && freep)) continue;
             const float du = u[lens] - 760.0f, dv = v[lens] - 760.0f;
@@ -256,9 +263,10 @@ __kernel void colorize(
             if (bad[c] & 1) ++d_edge;
         }
     }
-    __global uchar* st = out_stat + (ulong)i * 6;
+    __global uchar* st = out_stat + (ulong)i * 7;
     st[0] = (uchar)n_blocked; st[1] = (uchar)d_sky; st[2] = (uchar)d_blue;
     st[3] = (uchar)d_edge; st[4] = (uchar)(m > 0 && (best & 2)); st[5] = (uchar)n_cam1;
+    st[6] = (uchar)n_drone;
     if (m == 0) {
         out_valid[i] = 0;
         out_rgb[3 * i] = 0; out_rgb[3 * i + 1] = 0; out_rgb[3 * i + 2] = 0;
@@ -376,27 +384,31 @@ def _cam_params(cam) -> list[float]:
 
 
 def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
-                 params, candidates, inv_rigid, rmax: float, n_blue_extra: int,
-                 progress_cb=None, cancel=None,
-                 check_cancel=None) -> tuple[np.ndarray, np.ndarray, dict]:
+                 params, candidates, inv_rigid, rmax: float, kmax: int,
+                 drohne=None, linse: int = -1, progress_cb=None, cancel=None,
+                 check_cancel=None) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """GPU-Gegenstueck der Scan-Schleife in colorize().
 
     ``candidates(cam_stamps, t_scan)`` liefert die Frame-Indizes je Scan
     (dieselbe Funktion wie auf der CPU), ``rmax`` den Radius des nutzbaren
-    Bildkreises in Pixeln (wie ``colorizer._in_circle``), ``n_blue_extra`` die
-    Zahl der Zusatzframes mit Blaulichtfilter. Rueckgabe: (colors RGB uint8 (N,3),
-    valid uint8 (N,), Zaehler wie in colorize()).
+    Bildkreises in Pixeln (wie ``colorizer._in_circle``), ``kmax`` die
+    hoechste Zahl der Frames je Scan, ``drohne`` je Abschnitt die Drohnenmaske
+    seines Bags (bool wie das Kamerabild) oder None, ``linse`` 0 oder 1, wenn
+    nur diese Linse zaehlt (-1 = beide). Rueckgabe: (colors RGB
+    uint8 (N,3), valid uint8 (N,), gesperrt bool (N,) — eine Probe lag auf der
+    Drohne —, Zaehler wie in colorize()).
     """
     import pyopencl as cl
     ctx, queue, _dev = _context()
     blue_on = bool(params.blue_filter)
-    kmax = int(params.k_frames) + 2 + (n_blue_extra if blue_on else 0)
+    kmax = int(kmax)
     k_blown, k_color = _kernels(kmax)
     mf = cl.mem_flags
 
     N, S = int(rec.n_points), int(rec.n_scans)
     colors = np.zeros((N, 3), np.uint8)
     valid = np.zeros(N, np.uint8)
+    gesperrt = np.zeros(N, bool)
     stats = np.zeros(_NSTAT, np.int64)
 
     frame_bytes = _IMH * _IMW * 3
@@ -415,7 +427,8 @@ def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
         [params.blue_hue_lo, params.blue_hue_hi, params.blue_sat, params.blue_val],
         np.float32))
     flags = (1 if params.lens_best else 0) | (2 if params.sky_prefer else 0) \
-        | (4 if blue_on else 0) | (8 if blue_on and params.blue_least else 0)
+        | (4 if blue_on else 0) | (8 if blue_on and params.blue_least else 0) \
+        | {-1: 0, 0: 16, 1: 32}[int(linse)]
 
     clip, grow = int(params.sky_clip), int(params.sky_grow)
     if grow < 0 or clip > 255:
@@ -426,6 +439,12 @@ def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
         offs = np.stack([xx - grow, yy - grow], axis=1).astype(np.int32)
     d_offs = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR,
                        hostbuf=offs if len(offs) else np.zeros((1, 2), np.int32))
+    # Drohnenmasken aller Abschnitte hintereinander, ohne Maske Nullen
+    dm = np.zeros((len(teile), _IMH, _IMW), np.uint8)
+    for k, m in enumerate(drohne or ()):
+        if m is not None:
+            dm[k] = np.asarray(m, bool)
+    d_drone = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=dm)
 
     slots: OrderedDict = OrderedDict()   # (teil, frame) -> Slot, LRU
     free_slots = list(range(_SLOTS))
@@ -465,7 +484,8 @@ def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
             cl.enqueue_copy(queue, d_img, img, dst_offset=s * frame_bytes)
             k_blown(queue, (_IMW, _IMH), None, d_img, d_mask,
                       np.uint64(s * frame_bytes), np.uint64(s * _IMH * _IMW),
-                      np.int32(clip), d_offs, np.int32(len(offs)))
+                      np.int32(clip), d_offs, np.int32(len(offs)),
+                      d_drone, np.uint64(k[0] * _IMH * _IMW))
 
     R_all = Rotation.from_quat(rec.poses[:, 3:7]).as_matrix()
     ti = 0
@@ -544,6 +564,7 @@ def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
                 queue.finish()
                 colors[lo:hi] = out_rgb
                 valid[lo:hi] = out_val
+                gesperrt[lo:hi] = out_st[:, 6] > 0
                 stats += out_st.sum(axis=0, dtype=np.int64)
                 for d in (d_pw, d_sof, d_nc, d_sl, d_M, d_rgb, d_val, d_st):
                     d.release()
@@ -551,13 +572,14 @@ def colorize_gpu(rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu,
                 progress_cb(i / max(S, 1), f"Faerbe Scan {i}/{S} (GPU)")
     finally:
         pool.shutdown(wait=True)
-        for d in (d_img, d_mask, d_tab, d_cam, d_r01, d_fp, d_bp, d_offs):
+        for d in (d_img, d_mask, d_tab, d_cam, d_r01, d_fp, d_bp, d_offs, d_drone):
             d.release()
 
-    return colors, valid, {
+    return colors, valid, gesperrt, {
         "n_sky_blocked": int(stats[0]), "n_sky_outvoted": int(stats[1]),
         "n_blue_outvoted": int(stats[2]), "n_edge_outvoted": int(stats[3]),
         "n_blue_kept": int(stats[4]), "n_cam1": int(stats[5]),
+        "n_drone_blocked": int(stats[6]),
         "n_valid": int(valid.sum(dtype=np.int64))}
 
 
@@ -609,7 +631,14 @@ if __name__ == "__main__":
     a, b = int(rec.offsets[lo]), int(rec.offsets[hi])
     sub = Recording(rec.points[a:b], rec.intensity[a:b], rec.offsets[lo:hi + 1] - a,
                     rec.stamps[lo:hi], rec.poses[lo:hi], rec.meta, rec.gravity_level)
-    for name, kw in (("standard", {}), ("alt", {"lens_best": False, "edge_r": 700.0}),
+    # Drei Sekunden reichen nicht fuer die Drohnenmaske: die des ganzen Fluges
+    from core import drohnenmaske as D
+    dm = D.bestimme(bag, rec)
+    assert dm["maske"] is not None, dm["grund"]
+    D._cache[D._schluessel(bag, sub, 0, sub.n_scans)] = dm
+    for name, kw in (("standard", {}), ("ohne_drohne", {"drone_mask": False}),
+                     ("nur_vorne", {"linsen": "vorne"}), ("nur_hinten", {"linsen": "hinten"}),
+                     ("alt", {"lens_best": False, "edge_r": 700.0}),
                      ("blaulicht", {"blue_filter": True}),
                      ("ueber_rot", {"blue_filter": True, "blue_hue_lo": 330.0,
                                     "blue_hue_hi": 30.0, "sky_grow": 0})):
@@ -626,9 +655,17 @@ if __name__ == "__main__":
         assert np.array_equal(v0, v1), f"{name}: valid weicht ab"
         assert np.array_equal(c0, c1), f"{name}: Farben weichen ab"
         for k in ("n_valid", "n_sky_blocked", "n_sky_outvoted", "n_edge_outvoted",
-                  "n_blue_outvoted", "n_blue_kept", "n_cam1_samples"):
+                  "n_blue_outvoted", "n_blue_kept", "n_cam1_samples", "n_drone_blocked",
+                  "n_drone_nachgeholt", "n_drone_ungefaerbt"):
             assert m0[k] == m1[k], f"{name}: {k} {m0[k]} != {m1[k]}"
+        assert (m0["n_drone_blocked"] > 0) == prm.drone_mask, m0["n_drone_blocked"]
+        assert (m0["n_drone_nachgeholt"] > 0) == prm.drone_mask, m0["n_drone_nachgeholt"]
+        # nur eine Linse: cam1-Proben genau dann, wenn es die vordere (Linse 1) ist
+        if prm.linsen != "beide":
+            assert (m0["n_cam1_samples"] > 0) == (m0["linse"] == 1), (name, m0["linse"])
         print(f"== Test 2 {name}: {sub.n_points} Punkte bitgleich, "
+              f"{m0['n_drone_blocked']} Proben auf der Drohne, "
+              f"{m0['n_drone_nachgeholt']} Punkte dahinter nachgeholt, "
               f"CPU {t_cpu:.1f} s, GPU {t_gpu:.1f} s")
     bag.close()
     print("colorizer_gpu SELFTEST OK")

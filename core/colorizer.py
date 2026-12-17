@@ -39,6 +39,7 @@ from scipy.spatial.transform import Rotation
 from core.gemeinsam import pruefe_abbruch as _check_cancel
 from core.gemeinsam import write_json_atomic
 
+from core.recording import Recording
 from core.stitcher import SPLIT_X, DoubleSphereCamera, EquirectStitcher
 
 # Fisheye-Bildkreis-Pruefung (ARCHITECTURE: Radius <= 740 px um Zentrum 760/760)
@@ -149,6 +150,71 @@ def _scan_candidates(cam_stamps: np.ndarray, t_scan: float, k_frames: int,
     return cands
 
 
+def linsen_lage(T_imu_cam0: np.ndarray, calib_json: str, oben=None) -> dict:
+    """Welche Linse nach vorne schaut und welche Bildhaelfte kopfueber liegt.
+
+    Vorne ist die Linse, deren Achse mehr in +x des IMU zeigt, die Flugrichtung
+    der Drohne. Gemessen an 09-08, 09-25 und dem von Hand getragenen OP-Saal:
+    immer Linse 1 (rechte Bildhaelfte), und dort zeigt auch die mittlere
+    Bewegung hin; wer die Drohne vor sich hertraegt, steht in Linse 0.
+    Kopfueber liegt eine Haelfte, wenn ihr Bild-unten (Kamera-y) nach oben
+    zeigt; ``oben`` ist die Lotrechte im IMU-Frame (``gravity_level.up_body``),
+    sonst +z.
+
+    Rueckgabe ``{"vorne": 0|1, "hinten": 1|0, "kopfueber": (bool, bool)}``.
+    """
+    _, _, T01 = DoubleSphereCamera.from_calib(calib_json)
+    R0 = np.asarray(T_imu_cam0, dtype=np.float64)[:3, :3]
+    achsen = (R0, R0 @ np.asarray(T01, dtype=np.float64)[:3, :3])
+    up = np.asarray(oben if oben is not None else (0.0, 0.0, 1.0), dtype=np.float64)
+    vorne = int(np.argmax([R[0, 2] for R in achsen]))
+    return {"vorne": vorne, "hinten": 1 - vorne,
+            "kopfueber": tuple(bool(R[:, 1] @ up > 0.0) for R in achsen)}
+
+
+def nur_linse(linsen: str, T_imu_cam0: np.ndarray, calib_json: str) -> int:
+    """``linsen`` ("beide", "vorne", "hinten") als Linsennummer; -1 = beide."""
+    if linsen == "beide":
+        return -1
+    if linsen not in ("vorne", "hinten"):
+        raise ValueError(f"linsen muss beide, vorne oder hinten sein, nicht {linsen!r}.")
+    return linsen_lage(T_imu_cam0, calib_json)[linsen]
+
+
+def aufrecht(img_bgr: np.ndarray, kopfueber) -> np.ndarray:
+    """Kamerabild (beide Fisheyes nebeneinander) mit jeder kopfueber liegenden
+    Haelfte um 180° gedreht; jede Linse bleibt auf ihrer Seite."""
+    out = img_bgr.copy()
+    for li, dreh in enumerate(kopfueber):
+        if dreh:
+            sl = slice(li * SPLIT_X, (li + 1) * SPLIT_X)
+            out[:, sl] = cv2.rotate(np.ascontiguousarray(img_bgr[:, sl]), cv2.ROTATE_180)
+    return out
+
+
+def _fern_kandidaten(cam_stamps: np.ndarray, t_scan: float) -> list[int]:
+    """Frames bei +-1,5/2,5/3,5 s fuer Punkte, die nur die Drohne gesehen hat.
+
+    Die k zeitnaechsten Frames und die Konsens-Frames (+-0,8 s) zeigen die Drohne
+    fast in derselben Richtung; weiter weg hat sie sich gedreht oder bewegt.
+    """
+    out: list[int] = []
+    for t_off in _FERN_S:
+        for f in _candidate_frames(cam_stamps, t_scan + t_off, 0.25, 1):
+            if f not in out:
+                out.append(f)
+    return out
+
+
+def _teilaufzeichnung(rec, idx: np.ndarray) -> Recording:
+    """Nur die Punkte ``idx`` (aufsteigend) der Aufzeichnung, Scans und Posen bleiben."""
+    scan_of = np.searchsorted(rec.offsets, idx, side="right") - 1
+    offsets = np.zeros(rec.n_scans + 1, dtype=np.int64)
+    np.cumsum(np.bincount(scan_of, minlength=rec.n_scans), out=offsets[1:])
+    return Recording(np.asarray(rec.points[idx]), np.asarray(rec.intensity[idx]),
+                     offsets, rec.stamps, rec.poses, rec.meta, rec.gravity_level)
+
+
 def _blown_mask(img_half: np.ndarray, clip: int, grow: int) -> np.ndarray | None:
     """Ausgebrannte Flaechen (Himmel) plus Saum — dort ist keine Farbe zu holen.
 
@@ -179,7 +245,11 @@ def _blown_mask(img_half: np.ndarray, clip: int, grow: int) -> np.ndarray | None
 
 
 def _not_blown(mask: np.ndarray | None, uv: np.ndarray) -> np.ndarray:
-    """True, wo das Sample NICHT im Himmelssaum liegt (mask=None => alles frei)."""
+    """True, wo das Sample NICHT in der Maske liegt (mask=None => alles frei).
+
+    Fuer den Himmelssaum je Frame und die Drohnenteile je Bag
+    (:mod:`core.drohnenmaske`), gerundet auf das naechste Pixel.
+    """
     if mask is None:
         return np.ones(len(uv), dtype=bool)
     h, w = mask.shape
@@ -297,6 +367,8 @@ _CONSENSUS_SPREAD_S = 0.8
 # +-0,4 s treffen fast immer auch eine dunkle Phase, +-0,6 und +-1,2 s eine
 # andere Blickrichtung auf angestrahlte Flaechen.
 _BLUE_EXTRA_S = (-1.2, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 1.2)
+# Zweiter Durchgang fuer Punkte hinter Drohnenteilen, s. _fern_kandidaten
+_FERN_S = (-1.5, 1.5, -2.5, 2.5, -3.5, 3.5)
 
 # Rangfolge der Proben (Bitmaske, groesser = schlechter). Je Punkt zaehlen nur
 # die Proben der besten vorhandenen Stufe fuer den Median — schlechtere werden
@@ -370,6 +442,9 @@ class ColorizeParams:
     # je Frame die Linse, die den Punkt naeher am Bildzentrum sieht (sonst
     # cam0 bis zum Rand und cam1 nur, wo cam0 nicht hinsieht)
     lens_best: bool = True
+    # "beide", oder nur die Linse in Flugrichtung ("vorne") bzw. die andere
+    # ("hinten"), s. linsen_lage — von Hand getragen steht man in der hinteren
+    linsen: str = "beide"
     # Proben weiter als edge_r px vom Fisheye-Zentrum zurueckstellen;
     # >= _COLOR_RMAX (700) schaltet ab
     edge_r: float = 600.0
@@ -390,6 +465,9 @@ class ColorizeParams:
     # Restblau: Punkte, deren Farbe am Ende im Blaubereich liegt, bei gleicher
     # Helligkeit um diesen Anteil Richtung Grau ziehen (0 = aus, 1 = ganz grau)
     blue_neutral: float = 1.0
+    # Proben auf starren Drohnenteilen (Arme, Motoren, Kabel) verwerfen; die
+    # Maske bestimmt core.drohnenmaske je Bag aus dessen Frames
+    drone_mask: bool = True
     T_imu_cam0: np.ndarray = field(default_factory=lambda: np.eye(4))
 
 
@@ -402,7 +480,11 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     Konsens-Frames (~+-0,8 s, andere Drohnenpose) gesampelt; je Punkt gewinnt
     der Farb-MEDIAN aller gueltigen Samples (Double-Sphere gueltig, im
     Bildkreis inkl. Randzonen-Guard, Distanz >= min_range, Grauwert im
-    Helligkeitsfenster, ausserhalb des Himmelssaums s. :func:`_blown_mask`).
+    Helligkeitsfenster, ausserhalb des Himmelssaums s. :func:`_blown_mask`,
+    mit ``drone_mask`` nicht auf einem Drohnenteil s. :mod:`core.drohnenmaske`).
+    Mit ``linsen`` "vorne"/"hinten" zaehlt nur diese Linse (:func:`linsen_lage`).
+    Punkte, die so keine Probe behalten, weil die Drohne davor stand, holt ein
+    zweiter Durchgang aus Frames bei +-1,5 bis 3,5 s (:func:`_fern_kandidaten`).
     Der Median ueberstimmt einzelne Silhouetten-Fehlgriffe (Baumkrone/
     Dachkante sampelt Himmel durch Luecken), die beim frueheren
     Erster-Treffer-Verfahren dauerhaft in der Wolke landeten.
@@ -440,10 +522,17 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     T_cam0_imu = _inv_rigid(T)
 
     teil_stamps = [t[0].camera_stamps() for t in teile]
+    # Drohnenteile: je Abschnitt die Maske seines Bags, (Linse 0, Linse 1)
+    drohne_info: list[dict] = []
+    if params.drone_mask:
+        from core import drohnenmaske
+        if progress_cb is not None:
+            progress_cb(0.0, "Suche die Drohnenteile im Kamerabild …")
+        drohne_info = drohnenmaske.fuer_teile(rec, teile, cancel=cancel)
+        drohne = [drohnenmaske.haelften(e["maske"]) for e in drohne_info]
+    else:
+        drohne = [(None, None)] * len(teile)
     N = rec.n_points
-    S = rec.n_scans
-    colors = np.zeros((N, 3), dtype=np.uint8)
-    valid = np.zeros(N, dtype=np.uint8)
 
     bmin = float(params.brightness_min)
     bmax = float(params.brightness_max)
@@ -454,17 +543,11 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
     sky_luma = float(params.sky_luma)
     sky_sat = float(params.sky_sat)
     lens_best = bool(params.lens_best)
+    linse = nur_linse(params.linsen, T, calib_json)
     edge_r = float(params.edge_r)
     blue_on = bool(params.blue_filter)
     blue_args = (float(params.blue_hue_lo), float(params.blue_hue_hi),
                  float(params.blue_sat), float(params.blue_val))
-    n_sky_blocked = 0
-    n_sky_outvoted = 0
-    n_edge_outvoted = 0
-    n_blue_outvoted = 0
-    n_blue_kept = 0          # Punkte, fuer die nur blaue Proben da waren
-    n_cam1 = 0               # Proben aus cam1 (Linsenwahl sichtbar machen)
-
     # kleiner LRU fuer kontiguierliche Frame-Haelften (Dekodierung cacht BagReader)
     halves: OrderedDict[int, tuple[np.ndarray, np.ndarray]] = OrderedDict()
 
@@ -502,28 +585,34 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
         if gpu_name is None and backend == "gpu":
             raise RuntimeError("Keine OpenCL-GPU gefunden (pyopencl installiert? "
                                "OpenCL-Treiber der Grafikkarte da?).")
-    if gpu_name is not None:
-        if progress_cb is not None:
-            progress_cb(0.0, f"Färbe auf der GPU ({gpu_name}) …")
-        colors, valid, st = colorizer_gpu.colorize_gpu(
-            rec, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu, params,
-            lambda cs, t: _scan_candidates(cs, t, params.k_frames, params.max_dt,
-                                           blue_on),
-            _inv_rigid, min(_CIRCLE_R, _COLOR_RMAX), len(_BLUE_EXTRA_S),
-            progress_cb=progress_cb,
-            cancel=cancel, check_cancel=_check_cancel)
-        n_valid = st["n_valid"]
-        n_sky_blocked, n_sky_outvoted = st["n_sky_blocked"], st["n_sky_outvoted"]
-        n_edge_outvoted, n_blue_outvoted = st["n_edge_outvoted"], st["n_blue_outvoted"]
-        n_blue_kept, n_cam1 = st["n_blue_kept"], st["n_cam1"]
-    else:
-        R_all = Rotation.from_quat(rec.poses[:, 3:7]).as_matrix()
-        n_valid = 0
+
+    def durchgang(rec_d, kandidaten, kmax: int, fortschritt):
+        """Ein Lauf ueber alle Scans von ``rec_d``, je Scan die Frames
+        ``kandidaten(cam_stamps, t_scan)`` (hoechstens ``kmax``).
+
+        Rueckgabe (colors RGB uint8 (n,3), valid uint8 (n,), gesperrt bool (n,)
+        — mindestens eine Probe lag auf der Drohne —, Zaehler).
+        """
+        if gpu_name is not None:
+            return colorizer_gpu.colorize_gpu(
+                rec_d, teile, teil_stamps, cam0, cam1, R01, t01, T_cam0_imu, params,
+                kandidaten, _inv_rigid, min(_CIRCLE_R, _COLOR_RMAX), kmax,
+                drohne=[e["maske"] for e in drohne_info] or None, linse=linse,
+                progress_cb=fortschritt, cancel=cancel, check_cancel=_check_cancel)
+        N_d, S_d = rec_d.n_points, rec_d.n_scans
+        colors = np.zeros((N_d, 3), dtype=np.uint8)
+        valid = np.zeros(N_d, dtype=np.uint8)
+        gesperrt = np.zeros(N_d, dtype=bool)
+        n_valid = n_sky_blocked = n_drone_blocked = n_sky_outvoted = 0
+        n_edge_outvoted = n_blue_outvoted = 0
+        n_blue_kept = 0          # Punkte, fuer die nur blaue Proben da waren
+        n_cam1 = 0               # Proben aus cam1 (Linsenwahl sichtbar machen)
+        R_all = Rotation.from_quat(rec_d.poses[:, 3:7]).as_matrix()
 
         ti = 0
-        for i in range(S):
+        for i in range(S_d):
             _check_cancel(cancel)
-            s, e = int(rec.offsets[i]), int(rec.offsets[i + 1])
+            s, e = int(rec_d.offsets[i]), int(rec_d.offsets[i + 1])
             if e <= s:
                 continue
             while ti + 1 < len(teile) and i >= teile[ti][2]:
@@ -531,21 +620,19 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
             cam_stamps = teil_stamps[ti]
             if len(cam_stamps) == 0:
                 continue
-            t_scan = float(rec.stamps[i])
-            # Konsens-Frames mit anderer Drohnenpose fuer den Median
-            cands = _scan_candidates(cam_stamps, t_scan, params.k_frames,
-                                     params.max_dt, blue_on)
+            t_scan = float(rec_d.stamps[i])
+            cands = kandidaten(cam_stamps, t_scan)
             if not cands:
                 continue
-            p_body = np.asarray(rec.points[s:e], dtype=np.float32)
+            p_body = np.asarray(rec_d.points[s:e], dtype=np.float32)
             p_world = p_body @ R_all[i].T.astype(np.float32) \
-                + rec.poses[i, 0:3].astype(np.float32)
+                + rec_d.poses[i, 0:3].astype(np.float32)
 
             sample_ok: list[np.ndarray] = []
             sample_col: list[np.ndarray] = []
             sample_bad: list[np.ndarray] = []
             for fidx in cands:
-                T_wi = rec.interpolate_pose(float(cam_stamps[fidx]))
+                T_wi = rec_d.interpolate_pose(float(cam_stamps[fidx]))
                 if T_wi is None:
                     continue
                 M = (T_cam0_imu @ _inv_rigid(T_wi)).astype(np.float32)
@@ -556,14 +643,19 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
                 uv0, geo0 = cam0.project(pc0)
                 geo0 &= rng_ok
                 geo0 &= _in_circle(uv0)
+                if linse == 1:
+                    geo0[:] = False
 
                 # cam1 fuer alle Punkte (Linsenwahl) oder nur, wo cam0 nicht hinsieht
                 need1 = rng_ok.copy() if lens_best else ~geo0 & rng_ok
+                if linse == 0:
+                    need1[:] = False
                 pc1 = (pc0[need1] - t01) @ R01     # p_cam1 = R01^T (p_cam0 - t01)
                 uv1, geo1 = cam1.project(pc1)
                 geo1 &= _in_circle(uv1)
 
                 half0, half1, sky0, sky1 = get_halves((ti, fidx))
+                dr0, dr1 = drohne[ti]
                 n = len(p_world)
                 ok = np.zeros(n, dtype=bool)
                 col = np.zeros((n, 3), dtype=np.float32)
@@ -571,17 +663,21 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
                 # Rang je Punkt: erst die Stufe, dann der Abstand zum Bildzentrum
                 key = np.full(n, np.inf, dtype=np.float32)
 
-                for sel, uv, half, sky, lens in (
-                        (np.flatnonzero(geo0), uv0[geo0], half0, sky0, 0),
-                        (np.flatnonzero(need1)[geo1], uv1[geo1], half1, sky1, 1)):
+                for sel, uv, half, sky, dr, lens in (
+                        (np.flatnonzero(geo0), uv0[geo0], half0, sky0, dr0, 0),
+                        (np.flatnonzero(need1)[geo1], uv1[geo1], half1, sky1, dr1, 1)):
                     if sel.size == 0:
                         continue
                     bgr = _sample_bgr(half, uv)
                     g = 0.299 * bgr[:, 2] + 0.587 * bgr[:, 1] + 0.114 * bgr[:, 0]
                     bright = (g >= bmin) & (g <= bmax)
+                    # Drohnenteil: die Probe zeigt die Drohne, nie den Punkt
+                    nicht_drohne = _not_blown(dr, uv)
+                    n_drone_blocked += int((~nicht_drohne).sum())
+                    gesperrt[s + sel[~nicht_drohne]] = True
                     free = _not_blown(sky, uv)
-                    n_sky_blocked += int((bright & ~free).sum())
-                    keep = bright & free
+                    n_sky_blocked += int((bright & ~free & nicht_drohne).sum())
+                    keep = bright & free & nicht_drohne
                     sel, uv, bgr, g = sel[keep], uv[keep], bgr[keep], g[keep]
                     rad = np.hypot(uv[:, 0] - _CIRCLE_C, uv[:, 1] - _CIRCLE_C)
                     b = np.where(rad > edge_r, _BAD_EDGE, 0).astype(np.uint8)
@@ -640,8 +736,42 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
                 valid[gsel] = 1
                 n_valid += int(any_ok.sum())
 
-            if progress_cb is not None and (i % _PROGRESS_EVERY == 0 or i == S - 1):
-                progress_cb((i + 1) / S, f"Faerbe Scan {i + 1}/{S}")
+            if fortschritt is not None and (i % _PROGRESS_EVERY == 0 or i == S_d - 1):
+                fortschritt((i + 1) / S_d, f"Faerbe Scan {i + 1}/{S_d}")
+        return colors, valid, gesperrt, {
+            "n_valid": n_valid, "n_sky_blocked": n_sky_blocked,
+            "n_drone_blocked": n_drone_blocked, "n_sky_outvoted": n_sky_outvoted,
+            "n_edge_outvoted": n_edge_outvoted, "n_blue_outvoted": n_blue_outvoted,
+            "n_blue_kept": n_blue_kept, "n_cam1": n_cam1}
+
+    if gpu_name is not None and progress_cb is not None:
+        progress_cb(0.0, f"Färbe auf der GPU ({gpu_name}) …")
+    kmax = int(params.k_frames) + 2 + (len(_BLUE_EXTRA_S) if blue_on else 0)
+    colors, valid, gesperrt, st = durchgang(
+        rec, lambda cs, t: _scan_candidates(cs, t, params.k_frames, params.max_dt,
+                                            blue_on),
+        kmax, progress_cb)
+
+    # Hinter den Drohnenteilen: Punkte, deren Proben alle auf der Drohne lagen
+    # oder sonst durchfielen, aus Frames mit anderer Drohnenpose nachholen.
+    # Gemessen an vier Fluegen waren das 0,1-3 % der Punkte; ihre Farbe ohne
+    # Maske wich rund doppelt so weit von unabhaengigen Ansichten ab wie sonst.
+    nach = np.flatnonzero(gesperrt & (valid == 0))
+    n_nachgeholt = 0
+    if nach.size:
+        fort2 = None if progress_cb is None else (
+            lambda f, m: progress_cb(f, f"Hinter den Drohnenteilen: {m}"))
+        c2, v2, _, _ = durchgang(_teilaufzeichnung(rec, nach), _fern_kandidaten,
+                                 len(_FERN_S), fort2)
+        ok2 = v2 > 0
+        colors[nach[ok2]] = c2[ok2]
+        valid[nach[ok2]] = 1
+        n_nachgeholt = int(ok2.sum())
+    n_valid = st["n_valid"] + n_nachgeholt
+    n_sky_blocked, n_sky_outvoted = st["n_sky_blocked"], st["n_sky_outvoted"]
+    n_drone_blocked = st["n_drone_blocked"]
+    n_edge_outvoted, n_blue_outvoted = st["n_edge_outvoted"], st["n_blue_outvoted"]
+    n_blue_kept, n_cam1 = st["n_blue_kept"], st["n_cam1"]
 
     n_blue_neutral = 0
     if blue_on and float(params.blue_neutral) > 0.0:
@@ -663,7 +793,15 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
         "sky_sat": params.sky_sat,
         "n_sky_blocked": int(n_sky_blocked),
         "n_sky_outvoted": int(n_sky_outvoted),
+        "drone_mask": bool(params.drone_mask),
+        "drohnenmaske": [{k: e[k] for k in ("anteil", "frames", "grund")}
+                         for e in drohne_info],
+        "n_drone_blocked": int(n_drone_blocked),
+        "n_drone_nachgeholt": n_nachgeholt,
+        "n_drone_ungefaerbt": int(nach.size) - n_nachgeholt,
         "lens_best": lens_best,
+        "linsen": params.linsen,
+        "linse": linse,
         "edge_r": edge_r,
         "blue_filter": blue_on,
         "blue_hue_lo": blue_args[0],
@@ -697,6 +835,11 @@ def colorize(rec, bag, calib_json: str, params: ColorizeParams,
         progress_cb(1.0, f"Einfaerbung fertig: {n_valid}/{N} Punkte gueltig")
     return {"n_valid": int(n_valid), "frac_valid": frac, "out_dir": out_dir,
             "n_sky_blocked": int(n_sky_blocked),
+            "n_drone_blocked": int(n_drone_blocked),
+            "n_drone_nachgeholt": n_nachgeholt,
+            "n_drone_ungefaerbt": int(nach.size) - n_nachgeholt,
+            "drohnenmaske": [{k: e[k] for k in ("anteil", "frames", "grund")}
+                             for e in drohne_info],
             "n_sky_outvoted": int(n_sky_outvoted),
             "n_edge_outvoted": int(n_edge_outvoted),
             "n_blue_outvoted": int(n_blue_outvoted),
@@ -867,12 +1010,13 @@ def _zwischen_frames(frames) -> list:
                    if (a + b) // 2 not in fr})
 
 
-def _score_kontext(rec, bag, calib_json: str, frames, cancel, parts):
+def _score_kontext(rec, bag, calib_json: str, frames, cancel, parts, drone_mask=True):
     """:class:`_PhotoScoreContext`; ``parts`` nur fuer zusammengefuehrte Aufzeichnungen."""
     if parts:
         return _PhotoScoreContext(rec, bag, calib_json, frames, cancel=cancel,
-                                  parts=parts)
-    return _PhotoScoreContext(rec, bag, calib_json, frames, cancel=cancel)
+                                  parts=parts, drone_mask=drone_mask)
+    return _PhotoScoreContext(rec, bag, calib_json, frames, cancel=cancel,
+                              drone_mask=drone_mask)
 
 
 _PC_DOWNSCALE = 2               # Fisheye-Graubilder 1/2-aufgeloest
@@ -896,10 +1040,14 @@ class _PhotoScoreContext:
     Scan-Zeitspanne des Fluges (in der Pause dazwischen interpoliert
     ``interpolate_pose`` sonst zwischen den Fluegen), Lidar-Punkte nur aus
     dessen Scans.
+
+    ``drone_mask``: Proben auf starren Drohnenteilen zaehlen nicht (Maske je
+    Bag aus :mod:`core.drohnenmaske`). Sie sehen in beiden Frames eines Paares
+    gleich aus, egal welcher Punkt dahinter liegt.
     """
 
     def __init__(self, rec, bag, calib_json: str,
-                 anchor_frames: Sequence, cancel=None, parts=None):
+                 anchor_frames: Sequence, cancel=None, parts=None, drone_mask=True):
         self.cam0, self.cam1, T01 = DoubleSphereCamera.from_calib(calib_json)
         self._R01 = np.ascontiguousarray(T01[:3, :3], dtype=np.float32)
         self._t01 = T01[:3, 3].astype(np.float32)
@@ -910,6 +1058,13 @@ class _PhotoScoreContext:
             teile = [(bag, None, None)]
             anker = [(0, int(f)) for f in anchor_frames]
         teil_stamps = [t[0].camera_stamps() for t in teile]
+        if drone_mask:
+            from core import drohnenmaske
+            drohne = [drohnenmaske.haelften(e["maske"]) for e in drohnenmaske.fuer_teile(
+                rec, [(b, v or 0, rec.n_scans if bis is None else bis) for b, v, bis in teile],
+                cancel=cancel)]
+        else:
+            drohne = [(None, None)] * len(teile)
 
         def gray_halves(bag, fidx: int) -> tuple[np.ndarray, np.ndarray]:
             img = bag.read_camera(fidx)
@@ -975,7 +1130,7 @@ class _PhotoScoreContext:
             gb = gray_halves(bag_t, fb)
             self.pairs.append(dict(
                 qa=np.ascontiguousarray(qa[keep]),
-                qb=np.ascontiguousarray(qb[keep]), ga=ga, gb=gb))
+                qb=np.ascontiguousarray(qb[keep]), ga=ga, gb=gb, dm=drohne[ti]))
             self.pair_frames.append(((ti, fa), (ti, fb)) if parts else (fa, fb))
         if len(self.pairs) < 3:
             raise RuntimeError(
@@ -992,11 +1147,16 @@ class _PhotoScoreContext:
         return (g[v0, u0] * (1 - fu) * (1 - fv) + g[v0, u0 + 1] * fu * (1 - fv)
                 + g[v0 + 1, u0] * (1 - fu) * fv + g[v0 + 1, u0 + 1] * fu * fv)
 
-    def _sample(self, gs: tuple[np.ndarray, np.ndarray],
-                pc0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Grauwerte fuer Punkte im cam0-Frame; cam0 zuerst, sonst cam1."""
+    def _sample(self, gs: tuple[np.ndarray, np.ndarray], pc0: np.ndarray,
+                dm=(None, None)) -> tuple[np.ndarray, np.ndarray]:
+        """Grauwerte fuer Punkte im cam0-Frame; cam0 zuerst, sonst cam1.
+
+        ``dm``: Drohnenmaske je Linse (volle Aufloesung) oder None.
+        """
         uv0, val0 = self.cam0.project(pc0)
         val0 &= _in_circle(uv0)
+        if dm[0] is not None:
+            val0 &= _not_blown(dm[0], uv0)
         s = np.zeros(pc0.shape[0], dtype=np.float32)
         val = val0.copy()
         if val0.any():
@@ -1006,6 +1166,8 @@ class _PhotoScoreContext:
         pc1 = (pc0[rest] - self._t01) @ self._R01
         uv1, val1 = self.cam1.project(pc1)
         val1 &= _in_circle(uv1)
+        if dm[1] is not None:
+            val1 &= _not_blown(dm[1], uv1)
         idx = np.flatnonzero(rest)[val1]
         if idx.size:
             s[idx] = self._bilinear(gs[1], uv1[val1, 0] / _PC_DOWNSCALE,
@@ -1019,8 +1181,8 @@ class _PhotoScoreContext:
         total = 0.0
         n_ok = 0
         for pd in self.pairs:
-            sa, va = self._sample(pd["ga"], pd["qa"] @ R)
-            sb, vb = self._sample(pd["gb"], pd["qb"] @ R)
+            sa, va = self._sample(pd["ga"], pd["qa"] @ R, pd["dm"])
+            sb, vb = self._sample(pd["gb"], pd["qb"] @ R, pd["dm"])
             m = va & vb
             if int(m.sum()) < _PC_MIN_SAMPLES:
                 continue
@@ -1076,7 +1238,8 @@ _CHECK_MIN_DEG = 5.0     # ... und so weit muss der bessere Wert weg liegen
 
 def check_extrinsic(rec, bag, calib_json: str, T: np.ndarray,
                     frames: Sequence | None = None, cancel=None,
-                    parts: Sequence[tuple] | None = None) -> dict:
+                    parts: Sequence[tuple] | None = None,
+                    drone_mask: bool = True) -> dict:
     """Sitzt ``T`` auf einem Gipfel der Foto-Konsistenz oder auf einer Flanke?
 
     Ein kurzer Hillclimb (10/3/1 Grad) startet bei ``T``. Bleibt er dort, ist die
@@ -1101,16 +1264,19 @@ def check_extrinsic(rec, bag, calib_json: str, T: np.ndarray,
     Abschnitt ab 1) und ``teile``: je Flug ``teil`` und dieselben Werte, oder
     ``teil`` und ``fehler``, wenn er zu wenige Frame-Paare hatte.
 
+    ``drone_mask`` s. :class:`_PhotoScoreContext`.
+
     Rueckgabe: ``{"score", "best_score", "best_T", "dist_deg", "suspect"}``.
     """
     T = np.asarray(T, dtype=np.float64)
     if T.shape != (4, 4):
         raise RuntimeError(f"T muss 4x4 sein, erhalten {T.shape}.")
     if parts:
-        return _check_je_flug(rec, calib_json, T, frames, cancel, parts)
+        return _check_je_flug(rec, calib_json, T, frames, cancel, parts, drone_mask)
     if frames is None:
         frames = _default_score_frames(rec, bag, 8)
-    ctx = _PhotoScoreContext(rec, bag, calib_json, frames, cancel=cancel)
+    ctx = _PhotoScoreContext(rec, bag, calib_json, frames, cancel=cancel,
+                             drone_mask=drone_mask)
     return _check_lage(ctx, T, cancel)
 
 
@@ -1132,7 +1298,7 @@ def _check_lage(ctx, T: np.ndarray, cancel) -> dict:
 
 
 def _check_je_flug(rec, calib_json: str, T: np.ndarray, frames, cancel,
-                   parts) -> dict:
+                   parts, drone_mask=True) -> dict:
     """:func:`check_extrinsic` fuer eine zusammengefuehrte Aufzeichnung, je Flug."""
     teile: list[dict] = []
     for ti, teil in enumerate(parts):
@@ -1143,7 +1309,7 @@ def _check_je_flug(rec, calib_json: str, T: np.ndarray, frames, cancel,
             fr = [(0, int(f)) for t, f in frames if int(t) == ti]
         try:
             ctx = _PhotoScoreContext(rec, teil[0], calib_json, fr, cancel=cancel,
-                                     parts=[teil])
+                                     parts=[teil], drone_mask=drone_mask)
         except RuntimeError as exc:
             _check_cancel(cancel)
             teile.append({"teil": ti + 1, "fehler": str(exc)})
@@ -1160,8 +1326,8 @@ def _check_je_flug(rec, calib_json: str, T: np.ndarray, frames, cancel,
 def auto_calibrate(rec, bag, calib_json: str, T_init: np.ndarray | None = None,
                    frames: list | None = None,
                    progress_cb: ProgressCb = None, cancel=None,
-                   parts: Sequence[tuple] | None = None
-                   ) -> tuple[np.ndarray, float]:
+                   parts: Sequence[tuple] | None = None,
+                   drone_mask: bool = True) -> tuple[np.ndarray, float]:
     """Grobe Rotationssuche fuer T_imu_cam0 (Translation = 0).
 
     Stufen: volles SO(3)-Gitter (30 deg, plus Prior-Seeds fuer die kopfueber
@@ -1173,7 +1339,7 @@ def auto_calibrate(rec, bag, calib_json: str, T_init: np.ndarray | None = None,
     zurueckgegeben wird (T_imu_cam0 4x4, Validierungs-Score). Score < ~0.3
     bedeutet schwache/unsichere Ausrichtung -> UI warnt.
 
-    ``parts`` wie bei :func:`check_extrinsic` (zusammengefuehrte Aufzeichnung).
+    ``parts`` und ``drone_mask`` wie bei :func:`check_extrinsic`.
     """
     for b in ([p[0] for p in parts] if parts else [bag]):
         _check_camera_resolution(b)
@@ -1181,12 +1347,12 @@ def auto_calibrate(rec, bag, calib_json: str, T_init: np.ndarray | None = None,
         frames = _default_score_frames(rec, bag, 10, parts=parts)
     if progress_cb is not None:
         progress_cb(0.0, "Kamera-Kalibrierung: bereite Frame-Paare vor")
-    ctx = _score_kontext(rec, bag, calib_json, frames, cancel, parts)
+    ctx = _score_kontext(rec, bag, calib_json, frames, cancel, parts, drone_mask)
     # Validierungs-Anker: zeitliche Zwischenpunkte der Optimierungs-Anker
     val_frames = _zwischen_frames(frames)
     try:
         vctx: _PhotoScoreContext | None = _score_kontext(
-            rec, bag, calib_json, val_frames, cancel, parts)
+            rec, bag, calib_json, val_frames, cancel, parts, drone_mask)
     except RuntimeError:
         vctx = None
 
@@ -1271,7 +1437,6 @@ if __name__ == "__main__":
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from core.bag_reader import BagReader
     from core.project import Project
-    from core.recording import Recording
 
     EVID = ("/tmp/super360_modtests/"
             "colorizer")

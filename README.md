@@ -317,7 +317,8 @@ liegen im Menü **Ablauf** (Öffnen und Export unter **Datei**).
 9. **Export** — berücksichtigt „Nur eingefärbte Punkte".
 
 Dazu die Abschnitte **Anzeige** und **Wiedergabe (RViz)** (s. unten). Der Reiter **GPS**
-zeigt Ampel + Gründe; Georeferenzierung nur bei grün/gelb möglich.
+zeigt Ampel + Gründe; Georeferenzierung nur bei grün/gelb möglich. Dort liegt auch
+der Knopf für das Luftbild unter der Karte (s. „Luftbild“).
 
 ## Explorationsgrad
 
@@ -404,6 +405,8 @@ Oben liegt die **Leiste** wie dort:
   **Ansicht zurücksetzen**.
 * **Mesh** — zeigt statt der Punkte das Dreiecksnetz (Einstellungen im Abschnitt
   **Mesh**); gibt es für diese Einstellungen noch keines, wird es dabei gerechnet.
+* **Luftbild** — blendet das Luftbild unter der Wolke ein und aus (s. „Luftbild“);
+  grau, bis eines geladen ist.
 * **Temperatur anzeigen** (Standard an) — über einem Punkt zeigt die Maus
   seine Temperatur, **in jedem Farbmodus**, sobald es eine Thermal-Mäander-Ebene
   mit Temperaturen gibt.
@@ -733,9 +736,8 @@ die Geometrie die Karte selbst:
    den Linsen. Frames werden nach Bewegung gewählt (0,3 m oder 8°).
 3. **Maske je Bild**: nur Pixel, hinter denen die Karte eine Oberfläche hat; Onboard
    zusätzlich Bildkreis, Helligkeitsfenster und Himmelssaum aus dem Abschnitt
-   **Einfärbung (360°-Kamera)** und die
-   **Drohnenteile** — Motoren und Arme stehen fest im Bild und streuen zeitlich kaum
-   (gemessen 2,0 % und 2,6 % des Bildkreises).
+   **Einfärbung (360°-Kamera)** und, mit dem Haken **Drohnenteile ausblenden**, dieselbe
+   Drohnenmaske wie beim Einfärben (s. „Drohnenteile im Bild“).
 4. **Training** in einem eigenen Interpreter mit torch und gsplat
    (`scripts/splat_train.py`). Danach wird je Gaussian aufsummiert, wie viel sie zu den
    Bildern beigetragen hat; unter einem halben Pixel gilt sie als ungesehen, ihre
@@ -977,6 +979,12 @@ Gütezeile im Protokoll, und die Warnung nennt den Flug, der sie auslöst. Ebens
 eines Flugs nicht mehr am Ort, wird ohne ihn geprüft bzw. kalibriert, mit einer
 Protokollzeile.
 
+Prüfung und Kalibrierung lassen die Drohnenteile weg, solange **Drohnenteile
+ausblenden** gesetzt ist (s. „Drohnenteile im Bild“). An fünf Flügen verschob das die
+gefundene Lage um 0,5–1,7°; die Farbstreuung derselben Punkte über sieben Frames
+änderte sich dabei um −1,4 % bis +0,2 % — kein messbarer Gewinn, aber auch kein
+Verlust.
+
 Genauer als das braucht die Kalibrierung nicht zu sein. Unterhalb von etwa 0,5°
 ändert eine Verschiebung die Farbqualität nur noch um Bruchteile eines Prozents,
 und der Hebelarm zwischen Kamera und Lidar ist bei diesem Aufbau messbar null.
@@ -1006,6 +1014,48 @@ dann nur, wenn es für den Punkt keine andere gibt; **Standardwerte** setzt die 
 Nachtflug eingestellten Werte. **Blaumaske zeigen** (auch unter **Ablauf →
 Einfärbung (360°-Kamera)**, mit Bag immer frei) markiert im aktuellen Kamerabild
 magenta, was als Blaulicht gilt.
+
+### Drohnenteile im Bild
+
+Arme, Motoren, Kabel, Akku und die Kamerahalterung stehen in jedem Kamerabild an
+derselben Stelle. Ohne Maske färben sie die Punkte dahinter — als Streifen, die
+von der Flugbahn aus in festen Richtungen über Boden und Wände laufen. Mit
+**Drohnenteile ausblenden** (Vorgabe an) werden Proben dort verworfen. Punkte, die
+dadurch keine Probe mehr haben, holt ein zweiter Durchgang aus Frames bei ±1,5, ±2,5
+und ±3,5 s, in denen die Drohne anders steht; was auch dort nicht zu sehen ist,
+bleibt ungefärbt statt drohnenfarben.
+
+Gemessen an vier Flügen (09-08, Flug3, Nachtflug 09-19, OP-Saal): wo die Maske eine
+Farbe deutlich ändert, liegt sie danach näher an unabhängigen Ansichten desselben
+Punkts (mittlere Abweichung 58 → 27, 61 → 45, 64 → 44; nur bei Flug3 ohne Gewinn,
+dort sind es 0,05 % der Punkte). Der zweite Durchgang färbt 0,2–3 % der Punkte nach;
+deren Abweichung von den Nachbarpunkten sinkt von 40–74 auf 22–48 (normale Punkte
+17–33). Der Anteil gefärbter Punkte ist danach so hoch wie ohne Maske oder etwas
+höher. Kosten auf der GPU: 3–18 s mehr je Flug.
+
+Die Maske wird je Bag automatisch bestimmt (1–3 s, danach für den Programmlauf
+gemerkt): aus bis zu 80 Frames, zwischen denen sich die Drohne mindestens 0,3 m
+bewegt oder 8° gedreht hat, gilt als Drohne, was in fast jedem Frame dasselbe
+Muster zeigt — gemessen als lokale Korrelation gegen das Median-Bild, die sich um
+wechselnde Helligkeit nicht kümmert. Flache Innenflächen (schwarze Motorgehäuse)
+werden mitgefüllt, dazu 8 px Saum. An sechs Flügen (Tag, Nacht mit Blaulicht,
+innen von Hand getragen) waren das 3–8 % des nutzbaren Bildkreises, mit dem von
+Hand gehaltenen Akkukabel 11 %. **Zeigen** (auch **Ablauf → Einfärbung (360°-Kamera)
+→ Drohnenmaske zeigen**) markiert die Maske im aktuellen Kamerabild magenta, den
+nutzbaren Bildkreis gelb. Stand die Drohne den ganzen Flug (mehr als 25 % des Bildes
+starr) oder gibt es weniger als 15 Frames mit Bewegung, gibt es keine Maske; das
+Protokoll sagt es. Der Haken gilt ebenso für die Kamera-Kalibrierung, die
+Extrinsik-Prüfung und den Onboard-Splat.
+
+**Linsen** wählt, aus welchem Fisheye gefärbt wird: beide (Vorgabe), nur die vordere
+oder nur die hintere. Vorne ist die Linse in Flugrichtung, bei diesem Aufbau die
+rechte Bildhälfte (Linse 1); bestimmt wird das aus der Extrinsik. Wer die Drohne von
+Hand vor sich herträgt, steht in der hinteren Linse und färbt sonst sich selbst in
+die Wolke — dann **Nur vordere Linse**. Beim OP-Saal-Datensatz sinkt der gefärbte
+Anteil damit von 63 auf 43 %. Gilt auch für den Onboard-Splat, nicht für die
+Kalibrierung. Die Vorschauen (Drohnenmaske, Blaumaske) drehen die kopfüber
+montierte Kamera aufrecht, beschriften vorne/hinten und dunkeln eine nicht benutzte
+Linse ab.
 
 ## Projekt mitnehmen
 
@@ -1050,6 +1100,103 @@ danach „Bereit“ — außer ein Schritt läuft, dann bleibt sie bei ihm. Hat 
 eine leere `metadata.yaml` (abgebrochene Aufnahme), wird sie vor dem Abspielen
 einmal rekonstruiert. Dafür braucht es ROS 2 und EPIC (s. „Vor dem ersten Start“).
 
+## Luftbild
+
+Im Reiter **GPS** legt **„Luftbild an den 3 besten Fixen ausrichten“** das Luftbild
+von Geobasis NRW (DOP, 10 cm, frei unter dl-de/zero-2.0) unter die Punktwolke. Es
+braucht eine Karte, GPS-Fixe und Internet; das Bild bleibt im Projekt unter
+`luftbild/` und wird je Ausschnitt nur einmal geladen. Danach springt die Ansicht
+auf die 3D-Karte; der Knopf **Luftbild** in der Leiste blendet es ein und aus, der
+Höhenschnitt lässt es stehen (unteren Griff hochziehen, dann verdecken die
+Bodenpunkte es nicht mehr).
+
+Ausgerichtet wird an **drei GPS-Fixen**: zwei legen die Drehung fest, der dritte
+stützt ab. Gewählt werden die drei, die zusammen Lage **und** Drehung am
+genauesten festlegen — kleine Unsicherheit, weit auseinander (je zwei mindestens
+ein Viertel der Flugausdehnung und 20 s), Drohne möglichst ruhig. RTK-Fixe
+gewinnen damit von selbst. Die drei stehen orange als „GPS 1–3“ in der Ansicht.
+Gedreht wird nur um die Hochachse, die Höhe kommt nicht aus dem GPS: das Bild
+liegt auf einer Ebene durch den Boden der Wolke.
+
+**Feinausrichtung an der Karte:** Danach legt die App die Wolke an die amtlichen
+Gebäudeumrisse (ALKIS) und das Oberflächenmodell (nDOM) von Geobasis NRW: Wände
+sollen auf Gebäudekanten liegen, nichts höher schweben, als dort etwas steht, und
+kein Bodenpunkt in einem Gebäude. Gesucht wird ±25 m um die GPS-Lage über alle
+Gierwinkel; das dauert etwa eine Minute. Übernommen wird das Ergebnis nur, wenn es
+eindeutig ist (genug Wände, kein ähnlich guter anderer Winkel, längs der Wände
+bestimmt); sonst bleibt die GPS-Lage, und der Reiter GPS sagt warum. Am Bag vom
+2026-12-14 rückte das die Wolke um 3,3 m und 1,25° — die Wände liegen danach auf
+den Dachkanten des Luftbilds, vorher 2–3 m daneben. Über freiem Feld ohne Gebäude
+gibt es nichts, woran sie sich halten könnte.
+
+**LAS-Export:** Nach dem Luftbild schreibt **LAS speichern** in ETRS89/UTM 32N
+(EPSG:25832) mit genau dieser Lage. „Georeferenzierung ausführen“ im Reiter GPS
+überschreibt sie wieder mit der Lösung über alle GPS-Fixe (UTM WGS84).
+
+Der Reiter GPS nennt danach Gier, erwartete Genauigkeit, die drei Fixe mit ihrer
+Restabweichung, wie weit die übrigen Fixe abweichen (Kontrolle) und was eine
+Lösung über alle Fixe ergäbe. Liegt keiner der drei als RTK-Fix vor, steht ein
+Hinweis dabei: dann ist das Bild nur so genau wie das GPS.
+
+**RTK-Empfänger:** Hat ein Bag neben einem NavSatFix-Topic `…/fix` den rohen
+UBX-Strom `…/ubx` eines u-blox-Empfängers (ab 2026-12-14: `/gps/f9p/fix`,
+`/gps/f9p/ubx`), nimmt die App diesen Empfänger statt des GPS am Flugregler und
+liest aus dem UBX-Strom RTK Fixed/Float, Satelliten und die echte Genauigkeit
+(hAcc). Der Reiter GPS zeigt dann unter „eph“ diese Genauigkeit in cm.
+
+Grenzen: nur Nordrhein-Westfalen (anderswo meldet die App das, ohne etwas zu
+laden). Das Luftbild steht in ETRS89. Fixe mit Korrekturdaten (DGPS, RTK
+Float/Fixed) kommen von SAPOS und stehen schon in ETRS89; Fixe ohne Korrekturen
+stehen im ITRF und werden umgerechnet (2026 rund 0,9 m). Das entscheidet die App je
+Fix.
+
+**SAPOS-Zugang:** Im Reiter **GPS** unter „GPS verbessern (SAPOS NRW)“ (Knopf
+„SAPOS-Zugangsdaten …“) oder unter **Werkzeuge → SAPOS-Zugang …** lassen sich
+Nutzerkennung und Passwort von SAPOS NRW hinterlegen (Registrierung kostenlos unter
+registrierung.saposnrw.de) und mit „Anmeldung prüfen“ testen. Sie liegen in
+`~/.config/super360studio/sapos_zugang.json`, nur für dich lesbar, nie im Projekt
+oder in einem Export. Gedacht sind sie für Daten einer virtuellen Referenzstation
+direkt am Flugort (1 s, sofort verfügbar); die SAPOS-Webanwendung gibt die aber nur
+als Bestellung in der Web-Oberfläche heraus, das ist noch nicht angebunden. Das
+Nachrechnen (PPK, s. unten) braucht keinen Zugang, es nimmt die offenen Tagesdaten.
+
+## PPK: GPS mit SAPOS nachrechnen
+
+Im Reiter **GPS** unter „GPS verbessern (SAPOS NRW)“ rechnet **„Mit SAPOS
+nachrechnen (PPK)“** die Positionen des F9P aus seinen Rohdaten nach (UBX-Strom
+`/gps/f9p/ubx` im Bag), gegen die nächste SAPOS-Referenzstation. Deren Tagesdaten
+(15 s) holt die App ohne Anmeldung aus dem offenen SAPOS-Archiv; sie erscheinen dort
+mit einigen Tagen Verzögerung. Das Ergebnis bleibt im Projekt (`ppk/`) und gilt beim
+nächsten Öffnen wieder; der Haken **„Nachgerechnete Positionen verwenden“** schaltet
+zu den Originalfixen des Empfängers zurück. Georeferenz und Luftbild rechnen danach
+mit den gewählten Fixen; ein vorhandenes Luftbild wird beim Umschalten verworfen.
+
+Jede nachgerechnete Position wird an der LiDAR-Bahn geprüft: Passt sie dort nur auf
+Meter, bekommt sie diese Meter als Unsicherheit, auch wenn RTKLIB Zentimeter angibt.
+Der Bericht nennt Referenzstation und Abstand, wie viele Epochen Fixed, Float und DGPS
+wurden, den Rest gegen die LiDAR-Bahn und die Signalstärke am F9P.
+
+**Ergebnis am Bag 2026-12-14:** 18 Fixed, 535 Float, 489 DGPS; der Rest gegen die
+LiDAR-Bahn sinkt von 9,7 m auf 3,9 m, Zentimeter gibt es nicht. Grund ist der
+Empfang: GPS L1 kommt mit 28 dB-Hz an (eine freie Antenne hat 40–50), nur 9
+Satelliten je Epoche. Antenne, Kabel und freie Sicht nach oben prüfen; die Aufnahme
+lief getragen zwischen Gebäuden und unter Bäumen.
+
+**RTKLIB** (rtklibexplorer demo5, b34k) wird gebraucht und ist nicht Teil von
+`installieren.sh`. Einmal bauen, ohne sudo:
+
+```bash
+git clone --depth 1 --branch b34k https://github.com/rtklibexplorer/RTKLIB.git ~/rtklib-b34k
+make -C ~/rtklib-b34k/app/consapp/convbin/gcc
+make -C ~/rtklib-b34k/app/consapp/rnx2rtkp/gcc
+mkdir -p ~/rtklib-b34k/bin
+cp ~/rtklib-b34k/app/consapp/convbin/gcc/convbin ~/rtklib-b34k/bin/
+cp ~/rtklib-b34k/app/consapp/rnx2rtkp/gcc/rnx2rtkp ~/rtklib-b34k/bin/
+```
+
+Die App sucht `convbin` und `rnx2rtkp` in `~/rtklib-b34k/bin`, in `$SUPER360_RTKLIB`
+und im PATH; fehlen sie, sagt der Tooltip des Knopfes das.
+
 ## Cache
 
 Der Cache liegt **außerhalb** des Repos, per Default unter
@@ -1058,7 +1205,7 @@ die Umgebungsvariable `SUPER360_CACHE_ROOT`.
 
 `<cache_root>/<bagname>-<pfad-hash>/` enthält `recording/` (Punkte/Posen),
 `colors/`, `pano_1920/` (gestitchte JPEGs, Breite fest 1920 px), `extrinsic.json`,
-`settings.json` und `exploration.json` (Explorationsgrad). Löschen ist jederzeit
+`settings.json`, `exploration.json` (Explorationsgrad) und `luftbild/`. Löschen ist jederzeit
 erlaubt (wird neu berechnet). Direkt in `<cache_root>` steht `seitenleiste.json`
 mit der gezogenen Breite der Seitenleiste.
 
@@ -1076,6 +1223,11 @@ Erfolg).
   erkannt** — es ist also kein Empfangsproblem, sondern der Empfänger meldet
   sich beim Autopiloten gar nicht. Die GUI zeigt das als „GPS unbrauchbar" mit
   Gründen; Georeferenzierung und LAS-Export in UTM sind damit nicht möglich.
+  Ab Dezember 2026 gibt es GPS: die Bags vom 2026-12-09 (Flugregler, 3D-Fix) und
+  2026-12-14 (zusätzlich u-blox F9P). Im F9P-Bag vom 2026-12-14 kam **keine
+  RTK-Lösung** zustande: alle 1735 NAV-PVT-Meldungen haben carrSoln=0 und
+  diffSoln=0 (keine Korrekturdaten angekommen), Genauigkeit 2,3 m im besten Fall,
+  6,1 m im Median. Das Luftbild liegt dort 4–8 m neben der Wolke; die Drehung passt.
 - Kamera↔Lidar-Extrinsik ist nicht werksseitig kalibriert; „Automatisch
   kalibrieren (grob)“ ist grob (Rotation, ±wenige Grad) — Feinjustage über die
   Schieber im Abschnitt **Kamera-Kalibrierung**, Ergebnis wird pro Bag gespeichert.

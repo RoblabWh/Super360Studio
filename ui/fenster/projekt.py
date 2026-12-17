@@ -175,6 +175,7 @@ class ProjektMixin:
                                    "thermal": None})
         self._merge_reset_state()
         self._gps_panel.set_quality(None, None, None)
+        self._ppk_vergessen()
         self._info_table.setRowCount(0)
         self._lbl_fastlio.setText("Noch keine Karte berechnet.")
         self._frame_lbl.setText("")
@@ -194,6 +195,7 @@ class ProjektMixin:
 
         self._populate_info_table()
         self._gps_panel.set_quality(self._quality, self._fixes, None)
+        self._ppk_aus_projekt()             # nachgerechnete Positionen des Projekts
         info = self._bag_info
         self._log(f"Bag geöffnet: {info.path} — Dauer {info.duration:.1f} s, "
                   f"{self._n_frames} Kamera-Frames, {len(self._fixes)} GPS-Fixe "

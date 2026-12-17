@@ -27,8 +27,13 @@ Super360Studio/
     colorizer.py         # Punktwolken-Einfärbung aus Dual-Fisheye, Helligkeits- und Himmelsfilter,
                          # Extrinsik prüfen und grob kalibrieren
     colorizer_gpu.py     # dieselbe Einfärbung auf der Grafikkarte (OpenCL), bitgleich zur CPU
+    drohnenmaske.py      # starre Drohnenteile im Kamerabild finden (Einfärben, Kalibrierung, Splat)
     ebenen.py            # Farbebenen-Dateien: lesen, schreiben, Temperatur, prüfen
     georef.py            # GPS-Qualitätsprüfung + Ausrichtung LIO-Trajektorie ↔ ENU, Export
+    luftbild.py          # Luftbild (Geobasis NRW) an den 3 besten GPS-Fixen unter die Karte legen
+    karte.py             # Wolke an ALKIS-Gebäuden und nDOM ausrichten (Feinlage des Luftbilds)
+    sapos.py             # SAPOS NRW: Zugangsdaten, Referenzstationen, RINEX aus dem Archiv
+    ppk.py               # F9P-Rohdaten mit RTKLIB gegen SAPOS nachrechnen, an der LiDAR-Bahn prüfen
     merge.py             # zwei Aufzeichnungen ausrichten (Lotausgleich, FGR+ICP) und zusammenschreiben
     meander.py           # Hülle um colorize_pipeline: DJI-Mäanderflug → Farbebene
     optik.py             # Optik der Mäanderkameras einmessen: Höhe, Brennweite, Thermalkamera
@@ -66,6 +71,8 @@ Super360Studio/
       splat.py           #   Abschnitt Gaussian Splat und Fusion
       mesh.py            #   Abschnitt Mesh, Mesh in der 3D-Ansicht
       export.py          #   Abschnitt Export, Statuszeile Georeferenz
+      luftbild.py        #   Luftbild unter der Karte (Knopf im Reiter GPS)
+      sapos.py           #   Werkzeuge ▸ SAPOS-Zugang, GPS mit SAPOS nachrechnen (PPK)
       anzeige.py         #   Abschnitt Anzeige, Farbebenen, Farbe und Punktgröße, Menü Ansicht
       wiedergabe.py      #   Abschnitt Wiedergabe (RViz), eigener RViz-Arbeiter
       autotest.py        #   Autotest-Haken (SUPER360_AUTOTEST)
@@ -76,10 +83,11 @@ Super360Studio/
     feinregler.py        # FeinRegler (grober + feiner Schieber) und Rasterfunktionen
     cloud_view.py        # CloudView(QWidget): VTK-Punktwolken-Viewer mit Leiste
     pano_view.py         # PanoView(QWidget): 360°-Player mit Zoom
-    gps_panel.py         # GpsPanel(QWidget): Qualitätsbericht + Georeferenzierung
+    gps_panel.py         # GpsPanel(QWidget): Qualitätsbericht + Georeferenzierung + Luftbild
     explorationsgrad.py  # Kachel oben rechts in der Menüleiste: Explorationsgrad
     meander_align_window.py  # Ausrichtfenster des Mäanderflugs: Handjustage, Farbvorschau
     bundle_dialog.py     # Dialog für den Projekt-Export
+    sapos_dialog.py      # Dialog SAPOS-Zugang: Nutzerkennung und Passwort hinterlegen, prüfen
   calib/                 # Double-Sphere-Kalibrierung calib_result_new2.json (die einzige, die gilt;
                          # s. core/kalibrierung.py) und zwei ältere, die der Code nicht liest
   config/                # playback.rviz, fastlio/whs_dense.yaml
@@ -181,7 +189,7 @@ cache/<bag_dir_name>-<md5(abspath)[:8]>/
   gps.json              # nur in älteren Projekten: wird nicht mehr geschrieben und nie
                         # gelesen (Project.gps_json bleibt, der Projektexport nimmt sie mit)
   extrinsic.json        # {"T_imu_cam0": [[4x4]]} Kamera-Extrinsik (cam0 im IMU/Body-Frame)
-  settings.json         # zuletzt genutzte Einstellungen (47 Schlüssel, s. ui/fenster/einstellungen.py)
+  settings.json         # zuletzt genutzte Einstellungen (49 Schlüssel, s. ui/fenster/einstellungen.py)
   exploration.json      # Explorationsgrad des Bags (s. core/exploration.py); ohne Grad
                         # {"keine_daten": Hinweis}, so auch jede zusammengeführte Karte
   meander/              # Arbeitsordner der Mäander-Pipeline (COLMAP-Modell, Bilder, Lage;
@@ -191,6 +199,13 @@ cache/<bag_dir_name>-<md5(abspath)[:8]>/
   colors_fusion/        # Onboard + Mäander verschmolzen (core/fusion.py), Format wie colors/
   colors_fusion_splat/  # Onboard + Mäander aus einem gemeinsamen Splat, Farbe im Mäander
   splat/<ebene>/        # Splat-Datensatz + Ergebnis (s. core/splat.py), abgeleitet
+  luftbild/             # dop_<e0>_<n0>_<e1>_<n1>_<m/px>.jpg (+ .json: Dienst, Ausschnitt,
+                        # Abrufzeit), alkis_*.gml und ndom_*.tif (core/karte.py) und
+                        # ausrichtung.json der letzten Ausrichtung
+                        # (s. core/luftbild.py); das Bild wird je Ausschnitt einmal geladen
+  ppk/                  # rover.ubx/.obs/.nav, ppk.conf, ppk.pos und ppk.json (Ergebnis je
+                        # Epoche, s. core/ppk.py); wird beim Öffnen wieder angewandt
+<cache_root>/sapos/     # Stationsparameter.zip und rinex/ (Tagesdaten je Station), app-weit
 ```
 
 ## core/bag_reader.py
@@ -202,6 +217,8 @@ class BagInfo:
     topics: dict[str, tuple[str, int]]        # name -> (typ, anzahl)
     camera_topic: str | None; lidar_topic: str | None
     gps_fix_topic: str | None; gps_raw_topic: str | None
+    imu_topic: str | None = None
+    gps_ubx_topic: str | None = None           # UBX-Strom eines u-blox-Empfängers (s. u.)
 
 @dataclass
 class GpsFix:      # NavSatFix + zeitlich nächster GPSRAW (|dt|<=0.3 s) gemerged
@@ -222,6 +239,8 @@ class BagReader:
                                                # Stempel (N,), Beschleunigung (N,3)
     def read_imu_up(self, max_window_s=3.0) -> ImuUp | None: ...   # s. Kippkorrektur
     def read_gps(self) -> list[GpsFix]: ...
+    def read_nav_pvt(self) -> list[dict]: ...  # NAV-PVT aus gps_ubx_topic, sonst []
+    def read_ubx(self) -> (bytes, enden, zeiten)  # roher UBX-Strom (RAWX/SFRBX für PPK)
     def close(self): ...                       # auch als Kontextmanager
 
 class ThreadLocalBag:                          # Fassade: ein echter BagReader je Thread
@@ -229,7 +248,20 @@ class ThreadLocalBag:                          # Fassade: ein echter BagReader j
                                                # read_camera_jpeg, read_gps wie oben
 
 def baue_typestore(zusatz=()):                 # ros2_humble + Typen aus .msg-Dateien
+def parse_nav_pvt(daten, enden=None, zeiten=None) -> list[dict]:   # UBX-Bytestrom
 ```
+**RTK-Empfänger (u-blox F9P, ab Bag 2026-12-14):** Liegt neben einem NavSatFix-Topic
+`<ns>/fix` ein `std_msgs/UInt8MultiArray` `<ns>/ubx` (roher UBX-Strom, z. B.
+`/gps/f9p/fix` + `/gps/f9p/ubx`), wird dieser Empfänger statt des Flugregler-GPS
+(`/mavros/.../raw/fix` + GPSRAW) genommen: `gps_fix_topic=<ns>/fix`,
+`gps_ubx_topic=<ns>/ubx`, `gps_raw_topic=None`. `read_gps` ordnet dann jedem Fix die
+NAV-PVT derselben Epoche zu (Bag-Zeit ±0,3 s, bestätigt über Lat/Lon, die der Treiber
+unverändert übernimmt) und füllt daraus `fix_type` wie GPSRAW (6 RTK Fixed und 5 RTK
+Float aus carrSoln, 4 bei diffSoln, 1 ohne gnssFixOK), `eph_cm`/`epv_cm` = hAcc/vAcc in
+cm (echte Genauigkeit, nicht HDOP wie bei mavros), `satellites` = numSV und
+`itow_ms` = GPS-Wochenzeit (für die Zuordnung nachgerechneter Positionen). Eine
+UBX-Meldung darf über Nachrichtengrenzen reichen; sie bekommt die Bag-Zeit der
+Nachricht, in der sie endet.
 Implementierung mit `rosbags.highlevel.AnyReader` + `rosbags.typesys` (Store ros2_humble,
 GPSRAW aus .msg-Text registrieren; `baue_typestore` nimmt dafür
 `(msg_pfad, typname, ersatz)`, auch `core.exploration` baut ihren Store damit). Kamera-Index
@@ -385,10 +417,14 @@ class ColorizeParams:
     sky_luma: int = 200           # ab hier gilt eine Probe als himmelsartig hell …
     sky_sat: float = 0.15         # … und muss zugleich so flau sein
     lens_best: bool = True        # je Frame die Linse, die den Punkt näher am Zentrum sieht
+    linsen: str = "beide"         # oder nur "vorne" / "hinten" (linsen_lage); von Hand
+                                  # getragen steht man in der hinteren
     edge_r: float = 600.0         # px; Proben weiter vom Fisheye-Zentrum zurückstellen
     blue_filter: bool = False     # Blaulicht-Proben zurückstellen; Bereich in
                                   # blue_hue_lo/_hi, blue_sat, blue_val, blue_least,
                                   # blue_neutral (Restblau Richtung Grau ziehen)
+    drone_mask: bool = True       # Proben auf starren Drohnenteilen verwerfen
+                                  # (core/drohnenmaske.py, je Abschnitt aus seinem Bag)
     T_imu_cam0: np.ndarray = ...  # 4×4, Default aus extrinsic.json bzw. Identität
 
 def colorize(rec: Recording, bag: BagReader, calib_json: str, params: ColorizeParams,
@@ -402,13 +438,25 @@ def colorize(rec: Recording, bag: BagReader, calib_json: str, params: ColorizePa
     # cam0 projizieren, wo invalid → in cam1 (T_cam1_cam0) projizieren;
     # Bilinear sampeln (cv2.remap auf Punktlisten oder Gather), Grauwert prüfen
     # (brightness_min<=g<=brightness_max UND im Fisheye-Kreis, Radius<=740 px um Zentrum
-    # UND ausserhalb des Himmelssaums, s.u.);
+    # UND ausserhalb des Himmelssaums, s.u., UND nicht auf einem Drohnenteil);
     # je Punkt gewinnt der MEDIAN aller gültigen Proben. colors.bin (RGB!), valid.bin,
-    # meta.json schreiben.
-    # return {"n_valid": ..., "frac_valid": ..., "n_sky_blocked": ..., "n_sky_outvoted": ...}
+    # meta.json schreiben (dazu drone_mask, drohnenmaske je Abschnitt, n_drone_blocked).
+    # Zweiter Durchgang: Punkte, die keine Probe behielten und mindestens eine auf
+    # der Drohne hatten, nur aus Frames bei ±1,5/2,5/3,5 s (_fern_kandidaten,
+    # _teilaufzeichnung); CPU und GPU über dieselbe Funktion durchgang().
+    # return {"n_valid": ..., "frac_valid": ..., "n_sky_blocked": ..., "n_sky_outvoted": ...,
+    #         "n_drone_blocked": ..., "n_drone_nachgeholt": ..., "n_drone_ungefaerbt": ...,
+    #         "drohnenmaske": [{"anteil", "frames", "grund"}]}
 
 def _blown_mask(img_half, clip: int, grow: int) -> np.ndarray | None:
     # Pixel mit min(B,G,R) >= clip sind ausgebrannt, um `grow` px geweitet.
+
+def linsen_lage(T_imu_cam0, calib_json, oben=None) -> dict:
+    # {"vorne", "hinten", "kopfueber": (bool, bool)}: vorne = Achse mehr in +x des
+    # IMU (bei allen Aufnahmen Linse 1, rechte Bildhälfte); kopfüber, wenn Bild-unten
+    # nach oben zeigt (oben = gravity_level.up_body, sonst +z)
+def nur_linse(linsen, T_imu_cam0, calib_json) -> int   # "beide" -> -1, sonst 0/1
+def aufrecht(img_bgr, kopfueber) -> np.ndarray         # kopfüber liegende Hälften 180° drehen
 
 def abschnittsquote(rec, valid, parts) -> list[tuple]:
     # je nicht leerem Abschnitt (teil ab 1, bag, a, b, Anteil gültiger Punkte in a:b)
@@ -493,7 +541,7 @@ def overlay_preview(rec, bag, calib_json, T_imu_cam0, frame_idx: int,
     # Lidar-Punkte (Tiefe→Turbo-Colormap) übergezeichnet → für Extrinsik-Justage.
 
 def check_extrinsic(rec, bag, calib_json, T, frames=None, cancel=None,
-                    parts=None) -> dict:
+                    parts=None, drone_mask=True) -> dict:
     # Kurzer Hillclimb (10/3/1°) ab T. Bleibt er stehen, sitzt T auf einem Gipfel
     # der Foto-Konsistenz; läuft er weg, ist die gespeicherte Extrinsik verdreht.
     # {"score", "best_score", "best_T", "dist_deg", "suspect"};
@@ -503,7 +551,8 @@ def check_extrinsic(rec, bag, calib_json, T, frames=None, cancel=None,
     # suspect, sobald ein Flug die Schwelle reißt, die Werte vom schlechtesten.
 
 def auto_calibrate(rec, bag, calib_json, T_init=None, frames: list[int] = None,
-                   progress_cb=None, cancel=None, parts=None) -> tuple[np.ndarray, float]:
+                   progress_cb=None, cancel=None, parts=None,
+                   drone_mask=True) -> tuple[np.ndarray, float]:
     # Grobe Rotationssuche (Translation 0): volles Gitter (30°, dazu Startwerte für die
     # kopfüber montierte Kamera) → beste 5 → _hillclimb mit 10°/3°/1°.
     # Score = Foto-Konsistenz (_PhotoScoreContext): ZNCC der Grauwerte derselben
@@ -513,6 +562,7 @@ def auto_calibrate(rec, bag, calib_json, T_init=None, frames: list[int] = None,
     # Kamera seines Bags (_teil_score_frames, Paare nur innerhalb eines Flugs).
     # Rückgabe (T_imu_cam0, score). Ehrlich bleiben: score mitliefern, UI warnt
     # unter 0,30 (_AUTOCAL_WEAK_SCORE in ui/fenster/kalibrierung.py).
+    # drone_mask (beide): Proben auf Drohnenteilen zählen im Score nicht.
 
 def _hillclimb(ctx, start_rot, start_score, max_iter, cancel, schritt_cb=None)
     # Koordinaten-Hillclimb über Gier/Nick/Roll mit 10/3/1°, gemeinsam für
@@ -776,7 +826,9 @@ def ansichten_aus_colmap(cams, A, b) -> (viewmats (V,4,4), {"massstab","abweichu
 def entzerrung(model, params, size, bild_groesse, skala) -> (map_x, map_y, K, gueltig)
 def abdeckung(pos, voxel, viewmat, K, W, H, min_weite=0) -> bool (H,W)
 def datensatz_maeander(ordner, ak, cams, bild_ordner, A, b, temperatur=None, halte_jedes=0, …)
-def datensatz_onboard(ordner, ak, rec, teile, calib_json, T_imu_cam0, bmin, bmax, …)
+def datensatz_onboard(ordner, ak, rec, teile, calib_json, T_imu_cam0, bmin, bmax, …,
+                      drohne=True,          # Drohnenteile aus core/drohnenmaske.py
+                      linsen="beide")       # nur Würfelseiten der vorderen/hinteren Linse
 def datensatz_gemeinsam(ordner, ak, punkte, maeander={…}, onboard={…}, abbildung=None, …)
 def trainieren(python, ordner, progress, cancel, log, alle_bilder=False) -> {"bericht","pruefung"}
 def punkt_farben(ordner, n_punkte) -> {"rgb","maske"[, "temperatur"]}
@@ -972,6 +1024,170 @@ def export_las(points_xyz, colors_rgb, georef: GeorefResult | None, path: str): 
 def export_ply_pcd(points_xyz, colors_rgb, path: str): ...   # open3d, Endung entscheidet
 ```
 
+## core/luftbild.py
+
+Luftbild unter der Karte, über GPS ausgerichtet; Qt-frei. Dienst: WMS Geobasis NRW
+`nw_dop_rgb` (DOP 10 cm, ETRS89/UTM 32N EPSG:25832, höchstens 5000 px je Seite,
+Lizenz dl-de/zero-2.0); außerhalb NRW bricht `berechne` vor jedem Abruf ab.
+```python
+def berechne(rec, fixes, welt, cache_dir, progress_cb=None, cancel=None,
+             bezug=GPS_BEZUG) -> Luftbild
+@dataclass
+class Luftbild:   # bild (BGR, Zeile 0 = Norden), ecken (3,3) Welt: unten links,
+                  # unten rechts, oben links; lage: LuftbildLage, boden, bbox_utm, res_m, datei
+@dataclass
+class LuftbildLage:   # T_enu_world (Gier + Ost/Nord), origin_llh (ETRS89), fixe (3×
+                      # GewaehlterFix: Zeit, Art, σ, Tempo, LIO-Position, Rest),
+                      # gier_grad, sigma_gier_grad, sigma_lage_m, Kontrolle, Vergleich
+kandidaten(rec, fixes) / beste_drei(k, mitte, streuung) / ausrichten(rec, fixes, wolke_xy)
+bodenebene(punkte) -> {a, b, c, neigung_grad, n_zellen, rms_m}
+bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox, lage, ebene)
+```
+* **Gegen Ausreißer:** Die 300 Dreiergruppen mit kleinstem Lagefehler werden an
+  allen übrigen Fixen geprüft (Stützung = Median von Rest/σ, ideal 1,18). Gewählt
+  wird die mit kleinstem Lagefehler unter denen, die höchstens 1,3-mal (bzw.
+  +0,2) so schlecht gestützt sind wie die beste und deren eigene drei Fixe nicht
+  über 3σ danebenliegen. Ohne das nahm der Selbsttest einen falschen „RTK-Fix“
+  (σ 2 cm, 8 m daneben) und lag 2,45° falsch.
+* **Welche drei Fixe:** brauchbar sind Fixe mit Fix (fix_type ≥ 3 oder unbekannt,
+  Status ≥ 0), bekannter Unsicherheit σ ≤ 10 m (zuerst aus der NavSatFix-Kovarianz,
+  sonst eph_cm) und LIO-Pose zur selben Zeit. σ wächst um Tempo × 0,1 s (möglicher
+  Versatz der Zeitstempel). Unter allen Dreiergruppen (je Rasterzelle der beste Fix,
+  höchstens 100) gewinnt die mit dem kleinsten erwarteten RMS-Lagefehler über der
+  Wolke, `2/Σw + E|x−c|²/Σw|d|²` (w = 1/σ²). Je zwei der drei müssen ¼ der
+  Flugausdehnung und 20 s auseinanderliegen (bei kleinen Flügen schrittweise
+  gelockert): GPS-Fehler ändern sich langsam, zwei Fixe kurz nacheinander stützen
+  sich nicht ab. RTK-Fixe gewinnen damit von selbst.
+* **Ausrichtung:** nur Gier und Ost/Nord (gewichteter 2D-Umeyama ohne Maßstab); die
+  Karte ist lotrecht (s. Kippkorrektur). Die übrigen brauchbaren Fixe sind die
+  Kontrolle (Median der Restabweichung), eine Lösung über alle Fixe der Vergleich.
+  Hinweise, wenn keiner der drei RTK ist oder die Drehung unsicherer als 5° ist.
+* **Feinausrichtung an der Karte** (`_an_karte`, core/karte.py) nach der GPS-Lage:
+  übernommen nur, wenn `KartenAusrichtung.pruefe` sie für eindeutig hält; dann
+  `T_enu_world ← M · T_enu_world`, `nachpruefen` rechnet Rest und Kontrolle der
+  Fixe neu (= Abstand der Fixe zur Kartenlage), GPS-Hinweise fallen weg. Fehlt
+  Netz oder Kartendienst, bleibt die GPS-Lage mit Hinweis. `berechne(karte=False)`
+  lässt sie aus (Selbsttest).
+* **Georeferenz:** `als_georef(lage)` macht aus der Lage ein `georef.GeorefResult`
+  in ETRS89/UTM 32N (EPSG:25832); das Fenster setzt es nach jedem Luftbild für den
+  LAS-Export. z: Median über alle brauchbaren Fixe (ENU-z minus LIO-z), nicht nur
+  die drei. pyproj rechnet WGS84 ↔ ETRS89 ohne Verschiebung („ETRS89 to WGS 84
+  (1)“), `export_las` schreibt die ETRS89-Lage also unverändert; geprüft: LAS gegen
+  Luftbild-Lage 0,5 mm.
+* **Höhe:** nicht aus dem GPS. Das Bild liegt auf einer Ebene durch den Boden der
+  Wolke (je 2-m-Zelle das 5-%-Quantil der Höhe, Zellen weit über der Ebene
+  schrittweise verworfen), 0,3 m darunter, damit Bodenpunkte sichtbar bleiben.
+* **Bezugssystem je Fix** (`fix_bezug`): ohne Korrekturdaten (fix_type ≤ 3)
+  `GPS_BEZUG = "ITRF2014"`, vor allem anderen zur Messepoche nach ETRS89 umgerechnet
+  (Ende 2026 in Gelsenkirchen 0,91 m nach 229°); mit Korrekturdaten (fix_type 4–6:
+  DGPS, RTK Float/Fixed) `KORREKTUR_BEZUG = "ETRS89"`, weil sie von SAPOS kommen; ein
+  Fix mit eigenem Attribut `bezug` (nachgerechnet) bringt ihn selbst mit. Der
+  Bericht nennt den Bezug der drei gewählten Fixe.
+* **Bildlage:** UTM-Ausschnitt über der Wolke (0,5–99,5-%-Perzentil + 15 m, auf
+  10 m gerundet, höchstens 3 km), 0,1 m/px, gröber erst über 5000 px. Drei Ecken
+  UTM → ETRS89 → ENU → Welt; UTM ↔ ENU ist auf einigen Kilometern affin
+  (Meridiankonvergenz, Maßstab), die vierte Ecke weicht um weniger als 1 mm ab.
+* Gemessen am Bag 2026-12-14 (F9P ohne RTK-Lösung, σ ≥ 2,3 m): 1113 brauchbare
+  Fixe, Gier erwartet ±2,4°, die übrigen Fixe weichen im Median 12 m ab; Gebäude
+  der Wolke liegen 4–8 m neben denen im Luftbild, die Drehung passt.
+
+## core/karte.py
+
+Feinlage der Wolke an amtlichen Karten (Geobasis NRW, dl-de/zero-2.0), Qt-frei; aus
+der Auswertung vom 2026-12-09 (ausrichtung_karte.py, geodaten.py) übernommen und auf
+ETRS89-ENU umgestellt.
+```python
+ausrichten(wolke_enu, bahn_enu, boden, origin_llh, cache_dir, progress_cb, cancel)
+    -> KartenAusrichtung       # lädt nDOM (WCS) und ALKIS (WFS), ruft suche
+suche(wolke_enu, pivot, boden, e0, n1, n, ndom_g, ringe_enu, ...)   # ohne Netz
+KartenAusrichtung: dpsi_deg, t_en, pivot, score, anteil_wand/frei/boden, n_waende,
+    winkel_kurve, unbestimmt_m, gilt, grund; matrix() (4×4 auf ENU), pruefe(sigma_gier)
+```
+* **Bewertung** je Gierwinkel (2°, dann 0,25° um den besten) und Verschiebung bis
+  ±25 m (FFT-Korrelation, Raster 0,25 m, ±70 m um die Bahnmitte): Wandpunkte
+  (RANSAC-Ebenen, senkrecht, > 4 m lang, > 2 m hoch) nahe ALKIS-Kanten (Gauß 0,4 m)
+  minus Punkte über nDOM + 1,5 m minus Bodenpunkte in Gebäuden. Höhe unverändert.
+* **Übernommen** (`pruefe`) nur mit Score ≥ 0,15, Wandanteil ≥ 0,3, Drehung innerhalb
+  3σ der GPS-Drehung (mindestens ±3°), ohne einen anderen Winkel in diesem Fenster
+  (> 4° daneben) mit weniger als 0,1 Abstand im Score, und längs der Hauptwand auf
+  ≤ 2 m bestimmt (Bereich innerhalb 2 % der Spitze).
+* **Gemessen:** Bag 2026-12-14 (PPK-Lage als Start): +1,25°, 3,26 m (Ost +1,75,
+  Nord +2,75), Score 0,45 gegen −0,06 für den nächsten Winkel, längs der Hauptwand
+  auf 0,25 m bestimmt, 60 s für den ganzen Luftbild-Schritt; in der Draufsicht liegen
+  die Wände danach auf den Dachkanten (vorher 2–3 m daneben). Bag 2026-12-09 (GPS-
+  Drehung ±198°): nicht übernommen, zweiter Winkel 0,49 gegen 0,54.
+
+## core/sapos.py
+
+SAPOS NRW, Qt-frei; Grundlage der nachträglichen RTK-Auswertung (PPK) der F9P-Rohdaten.
+```python
+zugang_datei() / zugang_laden() -> (benutzer, passwort) | None
+zugang_speichern(benutzer, passwort) / zugang_loeschen() / zugang_pruefen(benutzer, passwort)
+stationen(cache_dir) -> list[Station]      # aus Stationsparameter.zip (Sitelogs), 30 Tage Cache
+naechste(liste, lat, lon, n=3) -> [(Station, km)]
+hole_station_tag(tag, kennung, ziel_dir) -> (obs.rnx, nav.rnx)   # offenes Archiv, 15 s
+crx_nach_rnx(text) -> str                  # Compact RINEX 3.0 (Hatanaka) entpacken
+utc_tage(t0, t1) -> [date]
+```
+* **Zugangsdaten** app-weit in `~/.config/super360studio/sapos_zugang.json` (Datei 0600,
+  Ordner 0700, Umgebungsvariable `SUPER360_SAPOS_ZUGANG` für Tests), nie im Projekt.
+  `zugang_pruefen` meldet sich bei https://gppspro.saposnrw.de an (POST `index.php`,
+  Felder `username`/`password`) und wieder ab; angemeldet ist, wem „abmelden“
+  angeboten wird. Die Webanwendung liefert mit Anmeldung Daten einer virtuellen
+  Referenzstation (VRS) am Flugort im 1-s-Takt, höchstens 90 Tage zurück — nur als
+  Bestellung in der Web-Oberfläche, eine Schnittstelle dafür ist nicht dokumentiert.
+* **Offenes Archiv** (`ARCHIV`, OpenGeodata NRW, dl-de/zero-2.0): je UTC-Tag ein Zip
+  (~220 MB) mit Compact RINEX 3 aller 37 NRW-Stationen (15 s, GPS/GLO/GAL/BDS) und
+  den Bahndaten `BRDM00NRW…MN.rnx`; es erscheint mit einigen Tagen Verzögerung.
+  `hole_station_tag` liest über HTTP-Range (`_HttpDatei`, Blöcke à 2 MB) nur das
+  Inhaltsverzeichnis, die Station und die Bahndaten: für Essen am 2026-12-14 7
+  Teilabrufe, 5 s.
+* **Stationen:** Koordinaten der Sitelogs in ETRS89/DREF91 (Marker), Antenne und
+  Marker→ARP aus dem letzten nummerierten Eintrag 4.x. Nächste zu Gelsenkirchen:
+  ESSEN 2582 (12,9 km, LEIAR25.R4 LEIT), HALTERN 2601 (21,5 km), WESEL 2578 (30,7 km).
+* **Compact RINEX:** Epochenzeile und Flaggen als Textdifferenz (Leerzeichen = wie
+  vorher, `&` = Leerzeichen), Messwerte als Differenzen bis zur Ordnung des Bogens
+  (`k&Wert` beginnt einen Bogen, eine Lücke beendet ihn). Geprüft an Essen
+  2026-12-14: 5760 Epochen, glatte zweite Differenzen, Code minus Phase ändert sich
+  von Epoche zu Epoche um 0,24 m (Code-Rauschen).
+
+## core/ppk.py
+
+Nachrechnen der F9P-Positionen (PPK), Qt-frei. Braucht RTKLIB: rtklibexplorer demo5
+b34k, gebaut in `~/rtklib-b34k/bin` (README, Abschnitt PPK); `werkzeuge()` sucht dort,
+in `$SUPER360_RTKLIB` und im PATH.
+```python
+rechne(bag, fixes, rec, ppk_dir, sapos_dir, progress_cb=None, cancel=None) -> PpkErgebnis
+wende_an(fixes, epochen) -> list          # Kopien mit nachgerechneter Lage, Rest unverändert
+laden(ppk_dir) -> PpkErgebnis | None      # ppk/ppk.json
+lio_pruefung(rec, stamps, enu, sigma_rtk) -> {sigma, rest, mit_bahn, rest_median}
+lies_pos(pfad) / schreibe_konfig(pfad, basis_xyz, arp) / obs_zeitraum(pfad) / cn0_median(pfad)
+```
+* **Ablauf:** UBX-Strom (`BagReader.read_ubx`) → `convbin` (RINEX 3.04) → nächste
+  SAPOS-Station (> 70 km: Abbruch) und ihre Tagesdaten je UTC-Tag (core.sapos) →
+  `rnx2rtkp` kinematisch mit `KONFIG` (vorwärts + rückwärts, GPS/GLO/GAL/BDS,
+  GLONASS ohne Mehrdeutigkeit, fix-and-hold, `misc-timeinterp` für die 15-s-Basis),
+  Basis an der Sitelog-Koordinate mit ARP-Exzentrizität (ohne ANTEX).
+* **Zuordnung** über die GPS-Wochenzeit (`GpsFix.itow_ms` = NAV-PVT iTOW = `.pos`
+  im GPST-Wochenformat). Q1 → fix_type 6, Q2 → 5, Q3/Q4 → 4; Einzellösungen (Q5)
+  bleiben beim Original. Nachgerechnete Fixe tragen `bezug="ETRS89"` und `ppk_q`.
+* **Ehrliche Unsicherheit:** RTKLIBs σ ist bei schlechtem Empfang viel zu klein
+  (Bag 2026-12-14: Float σ 0,3 m, tatsächlich 3–4 m daneben). `lio_pruefung` richtet
+  alle Epochen robust (Cauchy-Gewichte) an der LiDAR-Bahn aus und setzt je Epoche
+  σ = max(σ RTKLIB, Median des Rests im Fenster ±10 s / 1,1774). Das Luftbild und
+  die Georeferenz gewichten danach.
+* **Im Fenster** (`ui/fenster/sapos.py`): Knopf „Mit SAPOS nachrechnen (PPK)“ im
+  Reiter GPS (frei mit Bag mit `…/ubx`, Karte und RTKLIB), Haken „Nachgerechnete
+  Positionen verwenden“ (`_fixes` ↔ `_fixes_roh`); jede Umschaltung bewertet die
+  Fixe neu (`georef.assess`) und verwirft Georeferenz und Luftbild. Beim Öffnen
+  wendet `_ppk_aus_projekt` ein gespeichertes `ppk/ppk.json` an.
+* **Gemessen am Bag 2026-12-14** (Basis ESSEN, 12,9 km, 15 s): 18 Fixed, 535 Float,
+  489 DGPS; 1019 von 1735 Fixen übernommen; Rest gegen die LiDAR-Bahn im Median
+  3,9 m (vorher 9,7 m). Keine Einstellung (Systeme, Höhen-/Signalmaske, AR-Modus) kam
+  unter 1 m. Ursache ist der Empfang: GPS L1 28 dB-Hz im Median (SAPOS Essen 42–47),
+  9 Satelliten je Epoche, Galileo E5b ohne Phase, BeiDou nur B1I. Die Aufnahme lief
+  1,5 m über dem Startpunkt mit 1,4 m/s (getragen), zuletzt im Gebäude.
+
 ## core/exploration.py
 
 Explorationsgrad: welchen Anteil des Zielgebiets der Flug beobachtet hat — dieselbe
@@ -1065,6 +1281,8 @@ set_temperatur(temp | None); set_temperatur_anzeigen(bool)
 set_mesh(vertices, triangles, normals); set_mesh_farben(rgb, ok); set_mesh_restpunkte(maske)
 set_mesh_schalter(bool, text=None); mesh_an() -> bool
 set_preview_cloud(points | None, color); set_preview_visible(bool)   # zweiter Flug, orange
+set_luftbild(rgb | None, ecken=None, marken=None); luftbild_an() -> bool
+                          # texturiertes Viereck + nummerierte Marken (GPS 1..3, orange)
 set_measure(bool); clear_measure(); cut_planes() -> (unten, oben) | None
 messen_folgt(action)      # Knopf Messen folgt ab jetzt der QAction (aktionsknopf)
 # Signale
@@ -1076,7 +1294,8 @@ Knopf der Aktion `measure` (in `_messen_gruppe`): Freigabe, Tooltip und Haken ko
 von ihr, ein Klick löst sie aus, ihr Handler schaltet `set_measure`. Ohne Aktion
 (Selbsttest) schaltet der Knopf das Messen selbst.
 **Leiste über der Ansicht** (`_leiste_bauen`): Farbe, Punktgröße (Schieber in
-Viertelpixeln), Messen, Temperatur anzeigen, Mesh, Ansicht zurücksetzen und rechts
+Viertelpixeln), Messen, Temperatur anzeigen, Mesh, Luftbild (ein/aus, frei erst mit
+Bild), Ansicht zurücksetzen und rechts
 ein Hinweis zur Maus. Sie ist der einzige Ort für Farbe und Punktgröße; dieselbe
 Farbe trägt das Menü Ansicht ▸ Farbe, beide aus der Tabelle `_FARBEN` in
 `ui/fenster/anzeige.py` (Farbmodi und Farbebenen, fehlende Ebenen grau). Die Leiste
@@ -1121,7 +1340,21 @@ Frames vorladen), UI nie blockieren; Drop-Frames wenn zu langsam (Stamps-basiert
 Zeigt GpsQuality: Ampel (rot/gelb/grün), Kennzahlen-Tabelle (fix_type-Histogramm,
 Satelliten, eph, Baseline), Gründe-Liste, Knopf "Georeferenzierung ausführen"
 (nur aktiv wenn usable) → zeigt GeorefResult (EPSG, RMS, Ursprung) + Hinweistext.
-Signal `georefReady = pyqtSignal(object)`.
+Signal `georefReady = pyqtSignal(object)`. Unter den Gründen der Abschnitt **GPS
+verbessern (SAPOS NRW)**: Zeile, ob ein SAPOS-Zugang hinterlegt ist
+(`zeige_sapos_zugang`, liest core.sapos), Knopf „SAPOS-Zugangsdaten …“ sendet
+`saposZugangGewuenscht`, das Fenster öffnet den Dialog (`ui/fenster/sapos.py`, wie
+Werkzeuge ▸ SAPOS-Zugang) und frischt die Zeile danach auf. Im selben Abschnitt
+„Mit SAPOS nachrechnen (PPK)“ (`ppkGewuenscht`, Freigabe über `set_ppk_moeglich`
+mit Grund im Tooltip), Haken „Nachgerechnete Positionen verwenden“
+(`ppkUmgeschaltet`) und der Bericht (`set_ppk`). Darunter der Abschnitt
+**Luftbild**: Knopf
+„Luftbild an den 3 besten Fixen ausrichten“ (frei mit Karte und ≥ 3 Fixen) sendet
+`luftbildGewuenscht`; das Hauptfenster rechnet im Arbeiter (`ui/fenster/luftbild.py`,
+`core.luftbild.berechne`), zeigt das Bild in der 3D-Ansicht und den Bericht über
+`set_luftbild(ergebnis)`. Jedes `set_quality` (neues Bag, neue Karte, Zusammenführen)
+leert ihn und sendet `luftbildVerworfen`, das Fenster nimmt das Bild dann aus der
+Ansicht. Der Inhalt des Reiters liegt in einem Rollbereich.
 
 ## ui/main_window.py — `class MainWindow(QMainWindow)`
 
@@ -1195,7 +1428,7 @@ Einstellung `sections`, samt den einklappbaren Unterblöcken.
 | karte | 2 · Karte (FAST-LIO2) | offen | projekt | Konfiguration (whs_dense.yaml „Maximal dicht“, mid360.yaml „Schnell“), Abspielrate 0,25–2,0, `Karte berechnen`, Kennzahlen |
 | extrinsik | 3 · Kamera-Kalibrierung | zu | kalibrierung | Gier/Nick/Roll/X/Y/Z (FeinRegler), `Automatisch kalibrieren (grob)` \| `Überlagerung prüfen`, `Extrinsik zurücksetzen` (mit Rückfrage, speichert) |
 | zusammen | 4 · Zusammenführen (optional) | zu | zusammenfuehren | `Zweiten Flug laden …`, Lage X/Y/Z/Gier, `Automatisch ausrichten` \| `Nur fein ausrichten (ICP)`, `Zusammenführen` \| `Zweiten Flug verwerfen`, Haken `Zweiten Flug (orange) zeigen` |
-| einfaerbung | 5 · Einfärbung (360°-Kamera) | offen | einfaerbung | Helligkeit von/bis, Frames je Scan, Himmelssaum, Linse, Linsenrand; Haken `Blaulicht filtern` blendet den Unterblock Blaulicht ein (mit `Blaumaske zeigen`); `Einfärben` |
+| einfaerbung | 5 · Einfärbung (360°-Kamera) | offen | einfaerbung | Helligkeit von/bis, Frames je Scan, Himmelssaum, Haken `Drohnenteile ausblenden` mit `Zeigen`, Linsen (beide/vordere/hintere), Linse, Linsenrand; Haken `Blaulicht filtern` blendet den Unterblock Blaulicht ein (mit `Blaumaske zeigen`); `Einfärben` |
 | maeander | 6 · Mäander-Einfärbung | zu | maeander, maeander_justage | Flug wählen, Thermal-Haken, `Automatisch: ausrichten bis zur Farbe`, `Ausrichten` \| `Optik einmessen`, `Feinausrichten` \| `Einfärben`, Sichtbarkeits-Haken, `Im Fenster justieren …`, Lagetext; einklappbarer Unterblock Hauptpunkt |
 | splat | 7 · Gaussian Splat und Fusion | zu | splat | `GPU und Interpreter prüfen`, gemeinsame Parameter; Unterblöcke Mäanderflug, 360°-Kamera, Beide gemeinsam (`Fusionieren (ohne Splat)`, `Beide in einem Splat einfärben`) |
 | mesh | 8 · Mesh | zu | mesh | Mesh-Raster, Detail (Tiefe), Ränder kürzen, Hybrid |
@@ -1219,7 +1452,7 @@ Explorationsgrad neu berechnen, RViz-Wiedergabe ▸, Einstellungen auf Vorgabe,
 Installierte Teile prüfen) · **Hilfe**. 15 Kürzel (u. a. Ctrl+O, F5, F6, F7, M, R,
 Ctrl+B).
 
-`BEFEHLE` beschreibt jeden der 46 Befehle an einer Stelle (`Befehl`: schluessel,
+`BEFEHLE` beschreibt jeden der 47 Befehle an einer Stelle (`Befehl`: schluessel,
 text, handler, menue, kuerzel, tooltip, braucht, frei_bei_busy, schaltbar, signal,
 knopf, trenner). `baue(win)` legt Menü und Aktionen an, bevor die Seitenleiste
 entsteht, und scheitert laut, wenn dem Fenster ein Handler fehlt. Knöpfe der
@@ -1248,9 +1481,9 @@ ohne `ros` nicht nach einer Kartenberechnung, sondern meldet sie als nicht mögl
 
 ### Einstellungen (`ui/fenster/einstellungen.py`)
 
-Eine Tabelle `_EINSTELLUNGEN` mit allen 47 Schlüsseln der `settings.json` (Schlüssel,
+Eine Tabelle `_EINSTELLUNGEN` mit allen 49 Schlüsseln der `settings.json` (Schlüssel,
 Vorgabe, Bindung am Fenster, Lesart, Art); `_LESEN` und `_SCHREIBEN` setzen je
-Lesart um, `_DEFAULT_SETTINGS` (28 vorbelegte) ist daraus abgeleitet. Ohne Wirkung,
+Lesart um, `_DEFAULT_SETTINGS` (30 vorbelegte) ist daraus abgeleitet. Ohne Wirkung,
 aber weiter gelesen und gespeichert: `pano_width` (die Breite ist fest 1920),
 `meander_solo` und `mesh_stand` (immer mit der Vorgabe); sie bleiben, damit das
 Dateiformat stabil bleibt. Gespeichert wird bei jeder Änderung und beim Schließen in
