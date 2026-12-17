@@ -1,6 +1,6 @@
 # Super360 Studio
 
-![Punktwolke des DRZ-Geländes in fünf Ansichten, nacheinander überblendet](assets/modelle.gif)
+![Punktwolke des DRZ-Geländes in fünf Ansichten, nacheinander überblendet; zuletzt der Campus Gelsenkirchen, georeferenziert auf dem Luftbild](assets/modelle.gif)
 
 ## Vor dem ersten Start
 
