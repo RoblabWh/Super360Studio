@@ -228,6 +228,9 @@ class GpsFix:      # NavSatFix + zeitlich nächster GPSRAW (|dt|<=0.3 s) gemerge
     cov_type: int
     fix_type: int | None; eph_cm: int | None; epv_cm: int | None
     satellites: int | None                     # None wenn GPSRAW fehlt
+    itow_ms: int | None = None                 # GPS-Wochenzeit (nur u-blox, für PPK)
+# Nachgerechnete Fixe (core.ppk.wende_an) sind Kopien mit zusätzlich
+# bezug="ETRS89" und ppk_q (RTKLIB-Qualität 1 Fixed, 2 Float, 4 DGPS).
 
 class BagReader:
     def __init__(self, bag_path: str): ...     # AnyReader öffnen, GPSRAW-Typ registrieren
@@ -1074,6 +1077,11 @@ bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox,
   die drei. pyproj rechnet WGS84 ↔ ETRS89 ohne Verschiebung („ETRS89 to WGS 84
   (1)“), `export_las` schreibt die ETRS89-Lage also unverändert; geprüft: LAS gegen
   Luftbild-Lage 0,5 mm.
+* **Kompass** (`/gps/compass/mag`) wird nicht genutzt. Am Bag 2026-12-14 lag ein
+  festes Störfeld von ~55 µT auf dem Kompass (waagrechtes Erdfeld ~18 µT), die
+  Nordrichtung sprang je 30 s um 20–60° und lag ~130° neben der GPS-Drehung;
+  `/tf_static` nennt den Livox ungedreht auf dem Flugregler, er ist aber 40° gekippt.
+  Die Drehung aus GPS (PPK ±0,8°) und Karte ist ohnehin genauer als ein Kompass.
 * **Höhe:** nicht aus dem GPS. Das Bild liegt auf einer Ebene durch den Boden der
   Wolke (je 2-m-Zelle das 5-%-Quantil der Höhe, Zellen weit über der Ebene
   schrittweise verworfen), 0,3 m darunter, damit Bodenpunkte sichtbar bleiben.
@@ -1449,10 +1457,10 @@ Fusion, mit den Knopftexten) · **Ansicht** (Farbe ▸, Hintergrund ▸, Bereich
 Kantenbetonung (EDL), Ansicht zurücksetzen, Höhenschnitt aufheben, Zweiten Flug
 (orange) zeigen, Seitenleiste, alle Abschnitte auf/zu) · **Werkzeuge** (Messen,
 Explorationsgrad neu berechnen, RViz-Wiedergabe ▸, Einstellungen auf Vorgabe,
-Installierte Teile prüfen) · **Hilfe**. 15 Kürzel (u. a. Ctrl+O, F5, F6, F7, M, R,
+Installierte Teile prüfen, SAPOS-Zugang …) · **Hilfe**. 15 Kürzel (u. a. Ctrl+O, F5, F6, F7, M, R,
 Ctrl+B).
 
-`BEFEHLE` beschreibt jeden der 47 Befehle an einer Stelle (`Befehl`: schluessel,
+`BEFEHLE` beschreibt jeden der 48 Befehle an einer Stelle (`Befehl`: schluessel,
 text, handler, menue, kuerzel, tooltip, braucht, frei_bei_busy, schaltbar, signal,
 knopf, trenner). `baue(win)` legt Menü und Aktionen an, bevor die Seitenleiste
 entsteht, und scheitert laut, wenn dem Fenster ein Handler fehlt. Knöpfe der
@@ -1656,6 +1664,16 @@ gegen seg0) und legen Beweis-PNGs/Ausgaben unter `/tmp/super360_modtests/<modul>
 Ohne Selbsttest: `core.ebenen`, `core.kalibrierung`, `core.rviz_player`, `ui.jobs`,
 `ui.main_window` und die Mixins unter `ui/fenster/` (die prüfen Schnappschuss und
 Ablauf-Proben, s. u.).
+
+Die GPS-Module prüfen ohne Netz und ohne Bag, damit sie in jeder Prüfkette laufen:
+`core.luftbild` (synthetische Flugbahn mit bekannter Drehung: drei RTK-Fixe unter 300
+ungenauen, falscher „RTK-Fix“, Bezug je Fix, Bodenebene, Bildecken, Bild aus dem
+Cache, außerhalb NRW), `core.karte` (künstliche Gebäude: bekannte Lage wird
+gefunden, eine einzelne lange Wand abgelehnt), `core.sapos` (Zugangsdatei 0600,
+Sitelog, Hatanaka-Rundreise), `core.ppk` (.pos, Konfiguration, Zuordnung über die
+Wochenzeit, Prüfung an der Bahn), `ui.sapos_dialog`; `core.bag_reader` prüft
+zusätzlich den UBX-Parser. Was am echten Bag 2026-12-14 gemessen wurde, steht in den
+Abschnitten der Module.
 
 Gestartet wird immer als Modul aus der Repo-Wurzel, nie als Datei (die Importe sind
 absolut):
