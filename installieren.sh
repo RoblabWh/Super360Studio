@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Richtet Super360 Studio auf Ubuntu 22.04 ein (ROS 2 Humble, Python 3.10) und
+# Richtet Super360 Studio auf Ubuntu 24.04 ein (ROS 2 Jazzy, Python 3.12) und
 # holt auf Wunsch den neuen Stand aus git.
 #
 #   ./installieren.sh                 fragt nach Update und Bestandteilen
 #   ./installieren.sh --ros --splat   ohne Auswahl, nur diese dazu
 #   ./installieren.sh --alles --ja    alles, ohne Rückfrage
 #
-# Die App ist immer dabei (apt- und Python-Pakete), wählbar sind:
-#   --ros       ROS 2 Humble, Livox-SDK2, livox_ros_driver2, FAST_LIO_ROS2
+# Die App ist immer dabei (apt-Pakete, Python-Pakete in der venv
+# ~/.venvs/super360), wählbar sind:
+#   --ros       ROS 2 Jazzy, Livox-SDK2, livox_ros_driver2, FAST_LIO_ROS2
 #               mit config/fastlio/whs_dense.yaml (Karte berechnen, RViz)
 #   --colmap    Interpreter mit pycolmap unter ~/.venvs/colmap (Mäander ohne
 #               fertiges COLMAP-Modell; braucht das Nachbarrepo PointCloudMerger)
@@ -15,6 +16,9 @@
 #               für sm_86, sm_89 und sm_120 (NVIDIA-GPU, Treiber für CUDA 12.8)
 #   --starter   Eintrag „Super360 Studio“ im Anwendungsmenü
 #   --alles     alle vier
+#   --getestete-versionen  Python-Pakete der App in den Versionen aus
+#               docker/ubuntu-24.04/constraints.txt (wie das Docker-Image);
+#               ohne den Schalter die neuesten, die requirements.txt erlaubt
 #   --ja        jede Rückfrage mit ja beantworten (Update, sudo, Branchwechsel)
 #   --kein-update   nicht nach neuem Stand sehen
 #
@@ -33,13 +37,22 @@ ROS_APT_SOURCE_VERSION=1.3.0
 LIVOX_SDK2_REF=6a94015
 LIVOX_DRIVER_REF=6b9356c
 FASTLIO_REF=18418bc
-ZWEIG_2404=Ubuntu-24.04
+ZWEIG_2204=Ubuntu-22.04
 
-WS_LIVOX=$HOME/ws_livox
-WS_FASTLIO=$HOME/fastlio2_ws
+# Ubuntu 24.04 sperrt pip ins System-Python (PEP 668). Die App bekommt eine
+# venv, die PyQt5 und VTK aus apt mitsieht; run_gui.sh nimmt sie von selbst.
+APP_VENV=$HOME/.venvs/super360
+APP_PY=$APP_VENV/bin/python3
+CONSTRAINTS=$REPO/docker/ubuntu-24.04/constraints.txt
+DARKTHEME=pyqtdarktheme==2.1.0          # verlangt Python <3.12, läuft aber (reines Python)
+# Wie core.ros_umgebung.workspace: SUPER360_ROS_WS, sonst das Home.
+WS_BASIS=${SUPER360_ROS_WS:-$HOME}
+WS_LIVOX=$WS_BASIS/ws_livox
+WS_FASTLIO=$WS_BASIS/fastlio2_ws
 SDK_QUELLE=$HOME/Livox-SDK2
 SDK_PREFIX=$SDK_QUELLE/install          # ohne sudo; /usr/local gilt auch, wenn schon da
 FASTLIO_YAML=$WS_FASTLIO/install/fast_lio/share/fast_lio/config/whs_dense.yaml
+ROS_SETUP=/opt/ros/jazzy/setup.bash
 COLMAP_VENV=$HOME/.venvs/colmap
 SPLAT_VENV=$HOME/.venvs/splat
 SPLAT_CUDA=$SPLAT_VENV/cuda
@@ -48,22 +61,30 @@ CUDA_REDIST=12.8.1
 STARTER=$HOME/.local/share/applications/super360studio.desktop
 STARTER_ICON=$HOME/.local/share/icons/hicolor/512x512/apps/super360studio.png
 
-APP_APT=(git python3-pip python3-pyqt5 python3-pyqt5.qtopengl python3-pyqt5.qtsvg
-         python3-vtk9 libgomp1 libusb-1.0-0)
-# ros-base bringt rosbag2 mit sqlite3-Speicher; rviz2 für die Wiedergabe,
+# Wie docker/ubuntu-24.04/basis.Dockerfile, ohne das, was nur der Container
+# ohne Bildschirm braucht (xvfb, Mesa, Schriften, clinfo); exiftool kommt mit
+# --colmap. qtsvg braucht qdarktheme, libgomp1/libusb-1.0-0 braucht open3d,
+# ocl-icd-libopencl1 das Einfärben per OpenCL.
+APP_APT=(git ca-certificates python3 python3-venv python3-pyqt5 python3-pyqt5.qtopengl
+         python3-pyqt5.qtsvg python3-vtk9 libgomp1 libusb-1.0-0 ocl-icd-libopencl1)
+# Wie docker/ubuntu-24.04/ros.Dockerfile. ros-base bringt rosbag2 mit; das
+# sqlite3-Speicher-Plugin steht ausdrücklich da, weil Jazzy mcap als Vorgabe
+# hat und die Drohnen-Bags sqlite3 sind. rviz2 für die Wiedergabe,
 # mavros-msgs für GPSRAW/State. Der Rest sind die Bauabhängigkeiten von
 # livox_ros_driver2 und FAST_LIO_ROS2.
-ROS_APT=(ros-humble-ros-base ros-humble-rviz2 ros-humble-mavros-msgs
-         ros-humble-pcl-ros ros-humble-pcl-conversions ros-humble-rclcpp-components
-         ros-humble-std-srvs ros-humble-visualization-msgs ros-humble-common-interfaces
-         ros-humble-rosidl-default-generators ros-humble-ament-cmake-auto
+ROS_APT=(ros-jazzy-ros-base ros-jazzy-rosbag2-storage-default-plugins ros-jazzy-rviz2
+         ros-jazzy-mavros-msgs ros-jazzy-pcl-ros ros-jazzy-pcl-conversions
+         ros-jazzy-rclcpp-components ros-jazzy-std-srvs ros-jazzy-visualization-msgs
+         ros-jazzy-common-interfaces ros-jazzy-rosidl-default-generators
+         ros-jazzy-ament-cmake-auto
          python3-colcon-common-extensions build-essential cmake git pkg-config
          libpcl-dev libeigen3-dev libapr1-dev libpython3-dev)
-COLMAP_APT=(python3.10-venv libimage-exiftool-perl)
-SPLAT_APT=(python3.10-venv python3-dev build-essential)
+COLMAP_APT=(python3-venv libimage-exiftool-perl)
+SPLAT_APT=(python3-venv python3-dev build-essential)
 
 JA=0
 UPDATE=1
+GETESTET=0
 declare -A WAHL=([ros]=0 [colmap]=0 [splat]=0 [starter]=0)
 TEILE=(ros colmap splat starter)
 declare -A NAME=([ros]="ROS 2 + FAST-LIO" [colmap]="Mäander/COLMAP" [splat]="Gaussian Splat"
@@ -103,6 +124,7 @@ for arg in "$@"; do
     case $arg in
         --ros|--colmap|--splat|--starter) WAHL[${arg#--}]=1 ;;
         --alles) for t in "${TEILE[@]}"; do WAHL[$t]=1; done ;;
+        --getestete-versionen) GETESTET=1 ;;
         --ja) JA=1 ;;
         --kein-update) UPDATE=0 ;;
         -h|--hilfe|--help) hilfe; exit 0 ;;
@@ -134,7 +156,7 @@ neu_starten() {
 # ------------------------------------------------------------------ System
 wechsle_branch() {
     if ! command -v git >/dev/null || ! ist_git; then
-        hinweis "Kein git-Klon. Den Branch $ZWEIG_2404 von GitHub holen und dort ./installieren.sh aufrufen."
+        hinweis "Kein git-Klon. Den Branch $ZWEIG_2204 von GitHub holen und dort ./installieren.sh aufrufen."
         return 1
     fi
     local aend
@@ -149,8 +171,8 @@ wechsle_branch() {
     remote=$(git -C "$REPO" config "branch.$(git -C "$REPO" symbolic-ref --quiet --short HEAD).remote" \
              2>/dev/null) || remote=origin
     timeout 120 git -C "$REPO" fetch --quiet "$remote" || hinweis "git fetch ging nicht (offline?)."
-    # Der Branch hieß eine Zeit lang klein geschrieben.
-    for z in "$ZWEIG_2404" "${ZWEIG_2404,}"; do
+    # Klein geschrieben gab es die Branches eine Zeit lang auch.
+    for z in "$ZWEIG_2204" "${ZWEIG_2204,}"; do
         if git -C "$REPO" show-ref --verify --quiet "refs/heads/$z"; then
             ziel=$z wechsel=(switch "$z")
         elif git -C "$REPO" show-ref --verify --quiet "refs/remotes/$remote/$z"; then
@@ -161,7 +183,7 @@ wechsle_branch() {
         break
     done
     if [[ -z $ziel ]]; then
-        hinweis "Den Branch $ZWEIG_2404 gibt es auf $remote nicht."
+        hinweis "Den Branch $ZWEIG_2204 gibt es auf $remote nicht."
         return 1
     fi
     if ! git -C "$REPO" "${wechsel[@]}"; then
@@ -184,18 +206,24 @@ pruefe_system() {
         version=$(. /etc/os-release && echo "${VERSION_ID:-}")
         name=$(. /etc/os-release && echo "${PRETTY_NAME:-}")
     fi
-    [[ $id == ubuntu && $version == 22.04 ]] && return 0
-    if [[ $id == ubuntu && $version == 24.04 ]]; then
-        echo "Dieser Branch ist für Ubuntu 22.04 (ROS 2 Humble, Python 3.10), das System ist $name."
-        echo "Für Ubuntu 24.04 (ROS 2 Jazzy, Python 3.12) gibt es den Branch $ZWEIG_2404."
-        if frage "Auf $ZWEIG_2404 wechseln (git switch)?" J; then
+    if [[ $id == ubuntu && $version == 22.04 ]]; then
+        echo "Dieser Branch ist für Ubuntu 24.04 (ROS 2 Jazzy, Python 3.12), das System ist $name."
+        echo "Für Ubuntu 22.04 (ROS 2 Humble, Python 3.10) gibt es den Branch $ZWEIG_2204."
+        if frage "Auf $ZWEIG_2204 wechseln (git switch)?" J; then
             wechsle_branch || true
         fi
         echo "Nichts installiert."
         exit 1
     fi
-    echo "Getestet nur auf Ubuntu 22.04, dieses System: ${name:-unbekannt}."
-    frage "Trotzdem weitermachen?" N || exit 1
+    if [[ ! ($id == ubuntu && $version == 24.04) ]]; then
+        echo "Getestet nur auf Ubuntu 24.04, dieses System: ${name:-unbekannt}."
+        frage "Trotzdem weitermachen?" N || exit 1
+    fi
+    # Gehört zu jedem Ubuntu; ohne geht weder der Download noch die Prüfung.
+    if ! command -v python3 >/dev/null; then
+        fehler "python3 fehlt. Erst: sudo apt install python3"
+        exit 1
+    fi
 }
 
 # ------------------------------------------------------------------ Update
@@ -266,31 +294,40 @@ apt_fehlt() {   # gibt die nicht installierten Pakete aus
     done
 }
 
-pip_fehlt() {   # Anforderungen aus requirements.txt, die nicht erfüllt sind
-    python3 - "$REPO/requirements.txt" <<'PY'
-import re, sys
+pip_fehlt() {   # was in der venv fehlt: requirements.txt, qdarktheme, ggf. constraints.txt
+    if [[ ! -x $APP_PY ]]; then
+        echo "venv $APP_VENV"
+        return 0
+    fi
+    local fest=""
+    (( GETESTET )) && fest=$CONSTRAINTS
+    if "$APP_PY" - "$REPO/requirements.txt" "$DARKTHEME" "$fest" <<'PY'
+import sys
 from importlib.metadata import PackageNotFoundError, version
-try:
-    from packaging.specifiers import SpecifierSet
-except ImportError:
+from pip._vendor.packaging.requirements import Requirement
+
+def zeilen(datei):
+    for zeile in open(datei, encoding="utf-8"):
+        zeile = zeile.split("#", 1)[0].strip()
+        if zeile:
+            yield Requirement(zeile)
+
+# Was die Marker unter 3.12 auslassen (pyqtdarktheme), steht als eigene Zeile da.
+anforderungen = [r for r in zeilen(sys.argv[1]) if r.marker is None or r.marker.evaluate()]
+anforderungen.append(Requirement(sys.argv[2]))
+fest = {r.name.lower(): r for r in zeilen(sys.argv[3])} if sys.argv[3] else {}
+for r in anforderungen:
     try:
-        from pip._vendor.packaging.specifiers import SpecifierSet
-    except ImportError:
-        SpecifierSet = None
-for zeile in open(sys.argv[1], encoding="utf-8"):
-    zeile = zeile.split("#", 1)[0].strip()
-    m = re.match(r"([A-Za-z0-9_.\-]+)\s*(.*)", zeile)
-    if not m:
-        continue
-    name, spez = m.group(1), m.group(2).replace(" ", "")
-    try:
-        v = version(name)
+        v = version(r.name)
     except PackageNotFoundError:
-        print(name)
+        print(r.name)
         continue
-    if spez and (SpecifierSet is None or v not in SpecifierSet(spez)):
-        print(f"{name}{spez} (da: {v})")
+    for spez in (r.specifier, getattr(fest.get(r.name.lower()), "specifier", None)):
+        if spez and v not in spez:
+            print(f"{r.name}{spez} (da: {v})")
+            break
 PY
+    then :; else echo "(Prüfung der venv ging nicht, s. oben)"; fi
 }
 
 ros_quelle_da() { grep -rqs "packages.ros.org/ros2" /etc/apt/sources.list /etc/apt/sources.list.d/; }
@@ -303,7 +340,8 @@ fastlio_da() { [[ -x $WS_FASTLIO/install/fast_lio/lib/fast_lio/fastlio_mapping ]
 yaml_aktuell() { cmp -s "$REPO/config/fastlio/whs_dense.yaml" "$FASTLIO_YAML"; }
 colmap_da() {   # die eigene venv, sonst ein Interpreter, den die Pipeline selbst findet
     "$COLMAP_VENV/bin/python" -c "import pycolmap" >/dev/null 2>&1 && return 0
-    (cd "$REPO" && python3 -c "from core import meander; raise SystemExit(not meander.find_colmap_python())") \
+    [[ -x $APP_PY ]] || return 1
+    (cd "$REPO" && "$APP_PY" -c "from core import meander; raise SystemExit(not meander.find_colmap_python())") \
         >/dev/null 2>&1
 }
 merger_da() { [[ -d $HOME/PointCloudMerger/colorize_pipeline || -d $REPO/../PointCloudMerger/colorize_pipeline ]]; }
@@ -341,11 +379,12 @@ status() {   # status TEIL -> eine Zeile „vorhanden“ oder was fehlt
             a=$(apt_fehlt "${APP_APT[@]}" | wc -l)
             p=$(pip_fehlt | wc -l)
             (( a )) && fehlt+=("$a apt-Paket(e)")
-            (( p )) && fehlt+=("$p Python-Paket(e)")
+            if [[ ! -x $APP_PY ]]; then fehlt+=("venv ~/.venvs/super360")
+            elif (( p )); then fehlt+=("$p Python-Paket(e)"); fi
             ;;
         ros)
-            [[ -f /opt/ros/humble/setup.bash ]] || fehlt+=("ROS 2 Humble")
-            [[ -f /opt/ros/humble/setup.bash ]] && [[ -n $(apt_fehlt "${ROS_APT[@]}") ]] \
+            [[ -f $ROS_SETUP ]] || fehlt+=("ROS 2 Jazzy")
+            [[ -f $ROS_SETUP ]] && [[ -n $(apt_fehlt "${ROS_APT[@]}") ]] \
                 && fehlt+=("$(apt_fehlt "${ROS_APT[@]}" | wc -l) apt-Paket(e)")
             livox_da || fehlt+=("livox_ros_driver2")
             if ! fastlio_da; then fehlt+=("FAST_LIO_ROS2")
@@ -375,7 +414,7 @@ status() {   # status TEIL -> eine Zeile „vorhanden“ oder was fehlt
 
 teil_fertig() {   # ob ein wählbarer Teil nichts mehr braucht
     case $1 in
-        ros) [[ -f /opt/ros/humble/setup.bash && -z $(apt_fehlt "${ROS_APT[@]}") ]] \
+        ros) [[ -f $ROS_SETUP && -z $(apt_fehlt "${ROS_APT[@]}") ]] \
                  && livox_da && fastlio_da && yaml_aktuell ;;
         colmap) colmap_da ;;
         splat) splat_py_da && [[ -z $(gsplat_archs_fehlen) ]] ;;
@@ -442,7 +481,7 @@ installiere_apt() {
     fi
     if (( quelle )); then
         local deb codename
-        codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-jammy}")
+        codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-noble}")
         deb=$(mktemp --suffix=.deb)
         lade "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${ROS_APT_SOURCE_VERSION}/ros2-apt-source_${ROS_APT_SOURCE_VERSION}.${codename}_all.deb" "$deb"
         chmod 644 "$deb"
@@ -457,15 +496,29 @@ installiere_apt() {
 
 # ------------------------------------------------------------------ Teile
 installiere_app() {
-    titel "Python-Pakete (requirements.txt)"
-    local fehlt
+    titel "Python-Pakete (requirements.txt) in $APP_VENV"
+    local fehlt fest=()
     fehlt=$(pip_fehlt)
     if [[ -z $fehlt ]]; then
         echo "Alle da."
         return 0
     fi
     printf '%s\n' "$fehlt" | sed 's/^/  fehlt: /'
-    python3 -m pip install --user -r "$REPO/requirements.txt"
+    # --system-site-packages: PyQt5 und VTK kommen aus apt; was pip in die
+    # venv legt, steht im Suchpfad davor (numpy aus pip vor python3-numpy).
+    [[ -x $APP_PY ]] || python3 -m venv --system-site-packages "$APP_VENV"
+    if (( GETESTET )); then
+        echo "  Versionen aus ${CONSTRAINTS#"$REPO"/} (--getestete-versionen)"
+        fest=(-c "$CONSTRAINTS")
+    fi
+    "$APP_PY" -m pip install "${fest[@]}" -r "$REPO/requirements.txt"
+    # requirements.txt lässt qdarktheme unter 3.12 aus (Metadaten verlangen <3.12).
+    "$APP_PY" -m pip install "${fest[@]}" --ignore-requires-python "$DARKTHEME"
+    fehlt=$(pip_fehlt)
+    if [[ -n $fehlt ]]; then
+        printf '%s\n' "$fehlt" | sed 's/^/  fehlt noch: /'
+        return 1
+    fi
 }
 
 quelle_holen() {   # quelle_holen URL ZIEL REF [--recursive] — klont nur, was noch fehlt
@@ -489,15 +542,17 @@ ros_sourcen() {   # die setup.bash von ROS vertragen kein set -u
 }
 
 installiere_ros() {
-    titel "ROS 2 Humble + FAST-LIO"
-    [[ -f /opt/ros/humble/setup.bash ]] || { fehler "/opt/ros/humble fehlt nach apt"; return 1; }
+    titel "ROS 2 Jazzy + FAST-LIO"
+    [[ -f $ROS_SETUP ]] || { fehler "$ROS_SETUP fehlt nach apt"; return 1; }
     local sdk_args=()
     if ! livox_da; then
         if ! sdk_da; then
             echo "-- Livox-SDK2 (nach $SDK_PREFIX)"
             quelle_holen https://github.com/Livox-SDK/Livox-SDK2.git "$SDK_QUELLE" "$LIVOX_SDK2_REF"
+            # gcc 13 bindet <cstdint> nicht mehr indirekt ein; das SDK nutzt
+            # uint8_t & Co. ohne eigenes #include und bricht sonst ab.
             cmake -S "$SDK_QUELLE" -B "$SDK_QUELLE/build" -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_INSTALL_PREFIX="$SDK_PREFIX"
+                -DCMAKE_CXX_FLAGS="-include cstdint" -DCMAKE_INSTALL_PREFIX="$SDK_PREFIX"
             cmake --build "$SDK_QUELLE/build" -j"$(nproc)"
             cmake --install "$SDK_QUELLE/build"
         fi
@@ -510,13 +565,15 @@ installiere_ros() {
         mkdir -p "$WS_LIVOX/src"
         quelle_holen https://github.com/Livox-SDK/livox_ros_driver2.git \
             "$WS_LIVOX/src/livox_ros_driver2" "$LIVOX_DRIVER_REF"
-        # Was build.sh humble täte, ohne den Workspace zu löschen.
+        # Was build.sh humble täte, ohne den Workspace zu löschen. HUMBLE_ROS
+        # wählt den CMake-Zweig mit rosidl_get_typesupport_target, den es auch
+        # in Jazzy gibt; ein Zweig für Jazzy fehlt dem Treiber.
         (
             cd "$WS_LIVOX/src/livox_ros_driver2"
             cp -f package_ROS2.xml package.xml
             rm -rf launch && cp -r launch_ROS2 launch
             cd "$WS_LIVOX"
-            ros_sourcen /opt/ros/humble/setup.bash
+            ros_sourcen "$ROS_SETUP"
             colcon build --cmake-args -DROS_EDITION=ROS2 -DHUMBLE_ROS=humble "${sdk_args[@]}"
         )
     else
@@ -533,7 +590,7 @@ installiere_ros() {
     cp "$REPO/config/fastlio/whs_dense.yaml" "$WS_FASTLIO/src/FAST_LIO_ROS2/config/"
     (
         cd "$WS_FASTLIO"
-        ros_sourcen /opt/ros/humble/setup.bash "$WS_LIVOX/install/setup.bash"
+        ros_sourcen "$ROS_SETUP" "$WS_LIVOX/install/setup.bash"
         colcon build
     )
     yaml_aktuell || { fehler "whs_dense.yaml nach dem Bau nicht unter $FASTLIO_YAML"; return 1; }
@@ -545,7 +602,8 @@ installiere_colmap() {
         echo "pycolmap in $COLMAP_VENV ist schon da."
     else
         [[ -x $COLMAP_VENV/bin/python ]] || python3 -m venv "$COLMAP_VENV"
-        # Dieselben Versionen wie unter Ubuntu 24.04; pycolmap rechnet auf der CPU.
+        # Dieselben Versionen wie unter Ubuntu 22.04, alle als Wheel für 3.12;
+        # pycolmap rechnet auf der CPU.
         "$COLMAP_VENV/bin/pip" install pycolmap==4.0.4 numpy==1.26.4 pillow==12.2.0
         colmap_da
     fi
@@ -579,7 +637,7 @@ with tempfile.TemporaryDirectory(dir=ziel) as tmp:
         if h.hexdigest() != e["sha256"]:
             sys.exit(f"Prüfsumme falsch: {datei}")
         with tarfile.open(datei, "r:xz") as tar:
-            tar.extractall(tmp)
+            tar.extractall(tmp, filter="tar")
         quelle = datei[:-len(".tar.xz")]
         shutil.copytree(quelle, ziel, symlinks=True, dirs_exist_ok=True)
 lib64 = os.path.join(ziel, "lib64")
@@ -606,6 +664,8 @@ installiere_splat() {
     fi
     local py=$SPLAT_VENV/bin/python
     [[ -x $py ]] || python3 -m venv "$SPLAT_VENV"
+    # Python 3.12 legt in einer venv kein setuptools mehr an; der gsplat-Bau
+    # ohne Isolation braucht es.
     "$py" -m pip install --upgrade pip setuptools wheel
     if ! "$py" -c "import torch" >/dev/null 2>&1; then
         echo "-- torch 2.8.0+cu128 (rund 3 GB)"
@@ -709,7 +769,12 @@ for t in app "${TEILE[@]}"; do
 done
 
 titel "Prüfung (scripts/pruefe_installation.py)"
-python3 "$REPO/scripts/pruefe_installation.py" || ergebnis=1
+if [[ -x $APP_PY ]]; then
+    "$APP_PY" "$REPO/scripts/pruefe_installation.py" || ergebnis=1
+else
+    fehler "Keine venv unter $APP_VENV, die Prüfung entfällt."
+    ergebnis=1
+fi
 
 titel "Ergebnis"
 for t in app "${TEILE[@]}"; do
