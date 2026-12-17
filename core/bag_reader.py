@@ -7,6 +7,7 @@ Qt-frei.
 
 from __future__ import annotations
 
+import struct
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -46,8 +47,16 @@ _CAMERA_TYPES = ("sensor_msgs/msg/CompressedImage",)
 _LIDAR_TYPES = ("livox_ros_driver2/msg/CustomMsg", "sensor_msgs/msg/PointCloud2")
 _NAVSATFIX_TYPE = "sensor_msgs/msg/NavSatFix"
 _IMU_TYPE = "sensor_msgs/msg/Imu"
+_UBX_TYPE = "std_msgs/msg/UInt8MultiArray"
 
-_GPS_MERGE_MAX_DT = 0.3  # s: NavSatFix <-> GPSRAW Zuordnung
+_GPS_MERGE_MAX_DT = 0.3  # s: NavSatFix <-> GPSRAW bzw. NAV-PVT Zuordnung
+
+# u-blox-Empfaenger (F9P) mit eigenem Treiber: neben dem NavSatFix-Topic
+# ``<ns>/fix`` liegt der rohe UBX-Strom ``<ns>/ubx``. Nur er sagt, ob eine
+# RTK-Loesung stand (NAV-PVT carrSoln) und wie genau sie war (hAcc), deshalb
+# wird ein solcher Empfaenger dem Fix des Flugreglers vorgezogen.
+#: u-blox fixType -> fix_type wie GPSRAW/MAVLink (GPS_FIX_TYPE)
+_UBX_FIX_TYPE = {0: 1, 1: 1, 2: 2, 3: 3, 4: 3, 5: 1}
 
 # Lotrechte aus dem Bag-Anfang. Ein Beschleunigungsmesser misst im Stand UND im
 # Schwebeflug die Gegenkraft zur Schwerkraft, der Vektor zeigt also nach oben —
@@ -72,6 +81,8 @@ class BagInfo:
     gps_fix_topic: str | None
     gps_raw_topic: str | None
     imu_topic: str | None = None
+    #: roher UBX-Strom des u-blox-Empfaengers neben gps_fix_topic, sonst None
+    gps_ubx_topic: str | None = None
 
 
 @dataclass
@@ -80,6 +91,11 @@ class GpsFix:
 
     Sentinel-Werte werden ROH durchgereicht (cov 4294967.295 m = UINT32_MAX mm,
     eph/epv 9999); die Bewertung uebernimmt georef.assess().
+
+    Kommt der Fix von einem u-blox-Empfaenger mit UBX-Strom (BagInfo.gps_ubx_topic),
+    stammen fix_type, eph_cm, epv_cm und satellites aus dessen NAV-PVT:
+    fix_type 5/6 = RTK Float/Fixed (carrSoln), 4 = mit Korrekturdaten (diffSoln),
+    eph_cm/epv_cm = hAcc/vAcc in cm, also echte Genauigkeit statt HDOP.
     """
 
     stamp: float
@@ -139,6 +155,66 @@ def baue_typestore(zusatz=()):
                 raise
             store.register(get_types_from_msg(ersatz, typname))
     return store
+
+
+def parse_nav_pvt(daten: bytes, enden: np.ndarray | None = None,
+                  zeiten: np.ndarray | None = None) -> list[dict]:
+    """UBX-NAV-PVT-Meldungen (Klasse 0x01, Id 0x07) aus einem Bytestrom.
+
+    ``enden``/``zeiten``: kumulierte Endoffsets und Bag-Zeiten der Nachrichten,
+    aus denen ``daten`` zusammengesetzt ist; eine Meldung bekommt die Zeit der
+    Nachricht, in der sie endet (Meldungen duerfen ueber Nachrichtengrenzen
+    reichen). Ohne sie ist t = None. Meldungen mit falscher Pruefsumme fallen weg.
+    """
+    out: list[dict] = []
+    n = len(daten)
+    i = daten.find(b"\xb5\x62")
+    while 0 <= i <= n - 8:
+        laenge = int.from_bytes(daten[i + 4:i + 6], "little")
+        ende = i + 8 + laenge
+        if ende > n:
+            break
+        ck_a = ck_b = 0
+        for b in daten[i + 2:i + 6 + laenge]:
+            ck_a = (ck_a + b) & 0xFF
+            ck_b = (ck_b + ck_a) & 0xFF
+        if ck_a != daten[ende - 2] or ck_b != daten[ende - 1]:
+            i = daten.find(b"\xb5\x62", i + 1)
+            continue
+        if daten[i + 2] == 0x01 and daten[i + 3] == 0x07 and laenge >= 92:
+            p = daten[i + 6:i + 6 + laenge]
+            itow, = struct.unpack_from("<I", p, 0)
+            lon, lat, h, _hmsl, h_acc, v_acc = struct.unpack_from("<iiiiII", p, 24)
+            flags = p[21]
+            t = None
+            if enden is not None and zeiten is not None and len(enden):
+                k = min(int(np.searchsorted(enden, ende, side="left")), len(enden) - 1)
+                t = float(zeiten[k])
+            out.append({"t": t, "itow_ms": int(itow), "fix_type": int(p[20]),
+                        "fix_ok": bool(flags & 0x01), "diff": bool(flags & 0x02),
+                        "carr": int((flags >> 6) & 0x03), "num_sv": int(p[23]),
+                        "lat": lat * 1e-7, "lon": lon * 1e-7, "h_m": h / 1000.0,
+                        "h_acc_m": h_acc / 1000.0, "v_acc_m": v_acc / 1000.0})
+        i = daten.find(b"\xb5\x62", ende)
+    return out
+
+
+def _pvt_in_fix(fix: "GpsFix", pvt: dict) -> None:
+    """fix_type, eph_cm, epv_cm und satellites eines Fixes aus seiner NAV-PVT."""
+    if not pvt["fix_ok"]:
+        ft = 1
+    elif pvt["carr"] == 2:
+        ft = 6
+    elif pvt["carr"] == 1:
+        ft = 5
+    else:
+        ft = _UBX_FIX_TYPE.get(pvt["fix_type"], 1)
+        if ft == 3 and pvt["diff"]:
+            ft = 4
+    fix.fix_type = ft
+    fix.eph_cm = int(min(round(pvt["h_acc_m"] * 100.0), 65534))
+    fix.epv_cm = int(min(round(pvt["v_acc_m"] * 100.0), 65534))
+    fix.satellites = int(pvt["num_sv"])
 
 
 class BagReader:
@@ -225,11 +301,21 @@ class BagReader:
 
         cam = pick([t for t, (typ, n) in topics.items() if typ in _CAMERA_TYPES and n > 0])
         lidar = pick([t for t, (typ, n) in topics.items() if typ in _LIDAR_TYPES and n > 0])
-        gps_fix = pick(
-            [t for t, (typ, n) in topics.items() if typ == _NAVSATFIX_TYPE and n > 0],
-            prefer_substr="raw/fix",
-        )
-        gps_raw = pick([t for t, (typ, n) in topics.items() if typ == GPSRAW_TYPENAME and n > 0])
+        navsat = [t for t, (typ, n) in topics.items() if typ == _NAVSATFIX_TYPE and n > 0]
+        gps_ubx = None
+        for t in sorted(navsat):
+            ubx = t.rsplit("/", 1)[0] + "/ubx"
+            if t.endswith("/fix") and topics.get(ubx, ("", 0))[0] == _UBX_TYPE \
+                    and topics[ubx][1] > 0:
+                gps_ubx = ubx
+                break
+        if gps_ubx is not None:
+            gps_fix = gps_ubx.rsplit("/", 1)[0] + "/fix"
+            gps_raw = None       # GPSRAW gehoert zum Empfaenger des Flugreglers
+        else:
+            gps_fix = pick(navsat, prefer_substr="raw/fix")
+            gps_raw = pick([t for t, (typ, n) in topics.items()
+                            if typ == GPSRAW_TYPENAME and n > 0])
         imu = pick([t for t, (typ, n) in topics.items() if typ == _IMU_TYPE and n > 0],
                    prefer_substr="livox")
 
@@ -246,6 +332,7 @@ class BagReader:
             gps_fix_topic=gps_fix,
             gps_raw_topic=gps_raw,
             imu_topic=imu,
+            gps_ubx_topic=gps_ubx,
         )
         return self._info
 
@@ -428,11 +515,41 @@ class BagReader:
 
     # ------------------------------------------------------------------- gps
 
+    def read_nav_pvt(self) -> list[dict]:
+        """NAV-PVT-Meldungen aus dem UBX-Strom (leer ohne gps_ubx_topic).
+
+        Je Meldung: t (Bag-Zeit des Abschlusses, s), itow_ms, fix_type (u-blox),
+        fix_ok, diff, carr (0 keine, 1 Float, 2 Fixed), num_sv, lat, lon (Grad),
+        h_m (ellipsoidisch), h_acc_m, v_acc_m.
+        """
+        info = self.info()
+        if info.gps_ubx_topic is None:
+            return []
+        conns = [c for c in self._reader.connections if c.topic == info.gps_ubx_topic]
+        teile: list[bytes] = []
+        enden: list[int] = []
+        zeiten: list[float] = []
+        n = 0
+        for conn, timestamp, rawdata in self._reader.messages(connections=conns):
+            msg = self._reader.deserialize(rawdata, conn.msgtype)
+            b = bytes(msg.data)
+            teile.append(b)
+            n += len(b)
+            enden.append(n)
+            zeiten.append(timestamp * 1e-9)
+        return parse_nav_pvt(b"".join(teile), np.asarray(enden), np.asarray(zeiten))
+
     def read_gps(self) -> list[GpsFix]:
-        """Alle NavSatFix-Fixe, je mit zeitlich naechstem GPSRAW gemerged."""
+        """Alle NavSatFix-Fixe, je mit zeitlich naechstem GPSRAW gemerged.
+
+        Mit UBX-Strom (u-blox-Empfaenger) statt GPSRAW die NAV-PVT derselben
+        Epoche, s. GpsFix.
+        """
         info = self.info()
         if info.gps_fix_topic is None:
             return []
+        if info.gps_ubx_topic is not None:
+            return self._read_gps_ubx()
 
         raw_stamps: np.ndarray | None = None
         raw_msgs: list = []
@@ -479,6 +596,53 @@ class BagReader:
                     fix.eph_cm = int(best.eph)
                     fix.epv_cm = int(best.epv)
                     fix.satellites = int(best.satellites_visible)
+            fixes.append(fix)
+        fixes.sort(key=lambda f: f.stamp)
+        return fixes
+
+    def _read_gps_ubx(self) -> list[GpsFix]:
+        """NavSatFix des u-blox-Empfaengers mit der NAV-PVT derselben Epoche.
+
+        Zugeordnet wird ueber die Bag-Zeit (|dt| <= 0,3 s) und bestaetigt ueber
+        Lat/Lon, die der Treiber unveraendert aus NAV-PVT uebernimmt; unter
+        mehreren Kandidaten gewinnt der mit gleicher Position.
+        """
+        info = self.info()
+        pvt = self.read_nav_pvt()
+        t_pvt = np.asarray([p["t"] for p in pvt], dtype=np.float64)
+        fixes: list[GpsFix] = []
+        conns = [c for c in self._reader.connections if c.topic == info.gps_fix_topic]
+        for conn, timestamp, rawdata in self._reader.messages(connections=conns):
+            msg = self._reader.deserialize(rawdata, conn.msgtype)
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            cov = np.asarray(msg.position_covariance, dtype=np.float64)
+            fix = GpsFix(
+                stamp=stamp,
+                lat=float(msg.latitude),
+                lon=float(msg.longitude),
+                alt=float(msg.altitude),
+                status=int(msg.status.status),
+                service=int(msg.status.service),
+                cov_east_m=float(np.sqrt(max(cov[0], 0.0))),
+                cov_north_m=float(np.sqrt(max(cov[4], 0.0))),
+                cov_up_m=float(np.sqrt(max(cov[8], 0.0))),
+                cov_type=int(msg.position_covariance_type),
+            )
+            if len(pvt):
+                t = timestamp * 1e-9
+                j = int(np.searchsorted(t_pvt, t))
+                best, best_key = None, None
+                for k in range(max(0, j - 3), min(len(pvt), j + 3)):
+                    dt = abs(t_pvt[k] - t)
+                    if dt > _GPS_MERGE_MAX_DT:
+                        continue
+                    gleich = (abs(pvt[k]["lat"] - fix.lat) < 5e-8
+                              and abs(pvt[k]["lon"] - fix.lon) < 5e-8)
+                    key = (not gleich, dt)
+                    if best_key is None or key < best_key:
+                        best, best_key = pvt[k], key
+                if best is not None:
+                    _pvt_in_fix(fix, best)
             fixes.append(fix)
         fixes.sort(key=lambda f: f.stamp)
         return fixes
@@ -533,6 +697,9 @@ class ThreadLocalBag:
 
     def read_gps(self):
         return self._bag().read_gps()
+
+    def read_nav_pvt(self):
+        return self._bag().read_nav_pvt()
 
 
 if __name__ == "__main__":
@@ -640,4 +807,49 @@ if __name__ == "__main__":
         print(f"GPSRAW_ERSATZ gleich {GPSRAW_MSG_PATH} — OK")
     else:
         print("GPSRAW.msg nicht installiert — Vergleich mit der Kurzfassung entfaellt")
+
+    # UBX/NAV-PVT: Meldungen ueber Nachrichtengrenzen, Muell dazwischen,
+    # eine mit kaputter Pruefsumme; Zuordnung der Fix-Art wie GPSRAW
+    def _ubx(cls, mid, nutz):
+        rumpf = bytes([cls, mid]) + len(nutz).to_bytes(2, "little") + nutz
+        a = b = 0
+        for x in rumpf:
+            a = (a + x) & 0xFF
+            b = (b + a) & 0xFF
+        return b"\xb5\x62" + rumpf + bytes([a, b])
+
+    def _pvt(itow, fix_type, flags, num_sv, lat, lon, h_acc_mm):
+        p = bytearray(92)
+        struct.pack_into("<I", p, 0, itow)
+        p[20], p[21], p[23] = fix_type, flags, num_sv
+        struct.pack_into("<iiiiII", p, 24, int(round(lon * 1e7)), int(round(lat * 1e7)),
+                         96000, 50000, h_acc_mm, 2 * h_acc_mm)
+        return _ubx(0x01, 0x07, bytes(p))
+
+    strom = (b"\x00\xb5" + _pvt(1000, 3, 0x01 | 0x80, 24, 51.57, 7.02, 14)    # RTK fixed
+             + _ubx(0x02, 0x15, bytes(40))                                    # RAWX, egal
+             + _pvt(1200, 3, 0x01 | 0x40, 22, 51.57, 7.02, 120)               # RTK float
+             + _pvt(1400, 3, 0x01 | 0x02, 12, 51.57, 7.02, 900)               # DGPS
+             + _pvt(1600, 3, 0x01, 11, 51.57, 7.02, 2300)                     # 3D
+             + _pvt(1800, 3, 0x00, 4, 51.57, 7.02, 50000))                    # fixOK fehlt
+    kaputt = bytearray(_pvt(2000, 3, 0x01, 9, 51.0, 7.0, 1000))
+    kaputt[-1] ^= 0xFF
+    strom += bytes(kaputt)
+    # Meldungsenden 102, 250, 350, 450, 550 (2 Byte Muell, PVT 100, RAWX 48);
+    # die erste endet genau mit der dritten Nachricht, die zweite in der fuenften
+    schnitte = [7, 60, 102, 151, 333, len(strom)]
+    pvts = parse_nav_pvt(strom, np.asarray(schnitte), np.arange(len(schnitte)) + 100.0)
+    assert [p["itow_ms"] for p in pvts] == [1000, 1200, 1400, 1600, 1800], pvts
+    assert [p["t"] for p in pvts] == [102.0, 104.0, 105.0, 105.0, 105.0], \
+        [p["t"] for p in pvts]
+    arten = []
+    for p in pvts:
+        fx = GpsFix(stamp=0.0, lat=p["lat"], lon=p["lon"], alt=0.0, status=0, service=1,
+                    cov_east_m=1.0, cov_north_m=1.0, cov_up_m=1.0, cov_type=2)
+        _pvt_in_fix(fx, p)
+        arten.append((fx.fix_type, fx.eph_cm, fx.satellites))
+    assert arten == [(6, 1, 24), (5, 12, 22), (4, 90, 12), (3, 230, 11), (1, 5000, 4)], arten
+    assert abs(pvts[0]["lat"] - 51.57) < 1e-7 and abs(pvts[0]["h_acc_m"] - 0.014) < 1e-9
+    print("UBX NAV-PVT: 5 Meldungen ueber 6 Nachrichten, Fix-Arten RTK Fixed/Float, "
+          "DGPS, 3D, ohne fixOK — OK")
     print("bag_reader SELFTEST OK")

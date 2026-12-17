@@ -30,6 +30,7 @@ Super360Studio/
     drohnenmaske.py      # starre Drohnenteile im Kamerabild finden (Einfärben, Kalibrierung, Splat)
     ebenen.py            # Farbebenen-Dateien: lesen, schreiben, Temperatur, prüfen
     georef.py            # GPS-Qualitätsprüfung + Ausrichtung LIO-Trajektorie ↔ ENU, Export
+    luftbild.py          # Luftbild (Geobasis NRW) an den 3 besten GPS-Fixen unter die Karte legen
     merge.py             # zwei Aufzeichnungen ausrichten (Lotausgleich, FGR+ICP) und zusammenschreiben
     meander.py           # Hülle um colorize_pipeline: DJI-Mäanderflug → Farbebene
     optik.py             # Optik der Mäanderkameras einmessen: Höhe, Brennweite, Thermalkamera
@@ -67,6 +68,7 @@ Super360Studio/
       splat.py           #   Abschnitt Gaussian Splat und Fusion
       mesh.py            #   Abschnitt Mesh, Mesh in der 3D-Ansicht
       export.py          #   Abschnitt Export, Statuszeile Georeferenz
+      luftbild.py        #   Luftbild unter der Karte (Knopf im Reiter GPS)
       anzeige.py         #   Abschnitt Anzeige, Farbebenen, Farbe und Punktgröße, Menü Ansicht
       wiedergabe.py      #   Abschnitt Wiedergabe (RViz), eigener RViz-Arbeiter
       autotest.py        #   Autotest-Haken (SUPER360_AUTOTEST)
@@ -77,7 +79,7 @@ Super360Studio/
     feinregler.py        # FeinRegler (grober + feiner Schieber) und Rasterfunktionen
     cloud_view.py        # CloudView(QWidget): VTK-Punktwolken-Viewer mit Leiste
     pano_view.py         # PanoView(QWidget): 360°-Player mit Zoom
-    gps_panel.py         # GpsPanel(QWidget): Qualitätsbericht + Georeferenzierung
+    gps_panel.py         # GpsPanel(QWidget): Qualitätsbericht + Georeferenzierung + Luftbild
     explorationsgrad.py  # Kachel oben rechts in der Menüleiste: Explorationsgrad
     meander_align_window.py  # Ausrichtfenster des Mäanderflugs: Handjustage, Farbvorschau
     bundle_dialog.py     # Dialog für den Projekt-Export
@@ -192,6 +194,9 @@ cache/<bag_dir_name>-<md5(abspath)[:8]>/
   colors_fusion/        # Onboard + Mäander verschmolzen (core/fusion.py), Format wie colors/
   colors_fusion_splat/  # Onboard + Mäander aus einem gemeinsamen Splat, Farbe im Mäander
   splat/<ebene>/        # Splat-Datensatz + Ergebnis (s. core/splat.py), abgeleitet
+  luftbild/             # dop_<e0>_<n0>_<e1>_<n1>_<m/px>.jpg (+ .json: Dienst, Ausschnitt,
+                        # Abrufzeit) und ausrichtung.json der letzten Ausrichtung
+                        # (s. core/luftbild.py); das Bild wird je Ausschnitt einmal geladen
 ```
 
 ## core/bag_reader.py
@@ -203,6 +208,8 @@ class BagInfo:
     topics: dict[str, tuple[str, int]]        # name -> (typ, anzahl)
     camera_topic: str | None; lidar_topic: str | None
     gps_fix_topic: str | None; gps_raw_topic: str | None
+    imu_topic: str | None = None
+    gps_ubx_topic: str | None = None           # UBX-Strom eines u-blox-Empfängers (s. u.)
 
 @dataclass
 class GpsFix:      # NavSatFix + zeitlich nächster GPSRAW (|dt|<=0.3 s) gemerged
@@ -223,6 +230,7 @@ class BagReader:
                                                # Stempel (N,), Beschleunigung (N,3)
     def read_imu_up(self, max_window_s=3.0) -> ImuUp | None: ...   # s. Kippkorrektur
     def read_gps(self) -> list[GpsFix]: ...
+    def read_nav_pvt(self) -> list[dict]: ...  # NAV-PVT aus gps_ubx_topic, sonst []
     def close(self): ...                       # auch als Kontextmanager
 
 class ThreadLocalBag:                          # Fassade: ein echter BagReader je Thread
@@ -230,7 +238,19 @@ class ThreadLocalBag:                          # Fassade: ein echter BagReader j
                                                # read_camera_jpeg, read_gps wie oben
 
 def baue_typestore(zusatz=()):                 # ros2_humble + Typen aus .msg-Dateien
+def parse_nav_pvt(daten, enden=None, zeiten=None) -> list[dict]:   # UBX-Bytestrom
 ```
+**RTK-Empfänger (u-blox F9P, ab Bag 2026-12-14):** Liegt neben einem NavSatFix-Topic
+`<ns>/fix` ein `std_msgs/UInt8MultiArray` `<ns>/ubx` (roher UBX-Strom, z. B.
+`/gps/f9p/fix` + `/gps/f9p/ubx`), wird dieser Empfänger statt des Flugregler-GPS
+(`/mavros/.../raw/fix` + GPSRAW) genommen: `gps_fix_topic=<ns>/fix`,
+`gps_ubx_topic=<ns>/ubx`, `gps_raw_topic=None`. `read_gps` ordnet dann jedem Fix die
+NAV-PVT derselben Epoche zu (Bag-Zeit ±0,3 s, bestätigt über Lat/Lon, die der Treiber
+unverändert übernimmt) und füllt daraus `fix_type` wie GPSRAW (6 RTK Fixed und 5 RTK
+Float aus carrSoln, 4 bei diffSoln, 1 ohne gnssFixOK), `eph_cm`/`epv_cm` = hAcc/vAcc in
+cm (echte Genauigkeit, nicht HDOP wie bei mavros) und `satellites` = numSV. Eine
+UBX-Meldung darf über Nachrichtengrenzen reichen; sie bekommt die Bag-Zeit der
+Nachricht, in der sie endet.
 Implementierung mit `rosbags.highlevel.AnyReader` + `rosbags.typesys` (Store ros2_humble,
 GPSRAW aus .msg-Text registrieren; `baue_typestore` nimmt dafür
 `(msg_pfad, typname, ersatz)`, auch `core.exploration` baut ihren Store damit). Kamera-Index
@@ -993,6 +1013,53 @@ def export_las(points_xyz, colors_rgb, georef: GeorefResult | None, path: str): 
 def export_ply_pcd(points_xyz, colors_rgb, path: str): ...   # open3d, Endung entscheidet
 ```
 
+## core/luftbild.py
+
+Luftbild unter der Karte, über GPS ausgerichtet; Qt-frei. Dienst: WMS Geobasis NRW
+`nw_dop_rgb` (DOP 10 cm, ETRS89/UTM 32N EPSG:25832, höchstens 5000 px je Seite,
+Lizenz dl-de/zero-2.0); außerhalb NRW bricht `berechne` vor jedem Abruf ab.
+```python
+def berechne(rec, fixes, welt, cache_dir, progress_cb=None, cancel=None,
+             bezug=GPS_BEZUG) -> Luftbild
+@dataclass
+class Luftbild:   # bild (BGR, Zeile 0 = Norden), ecken (3,3) Welt: unten links,
+                  # unten rechts, oben links; lage: LuftbildLage, boden, bbox_utm, res_m, datei
+@dataclass
+class LuftbildLage:   # T_enu_world (Gier + Ost/Nord), origin_llh (ETRS89), fixe (3×
+                      # GewaehlterFix: Zeit, Art, σ, Tempo, LIO-Position, Rest),
+                      # gier_grad, sigma_gier_grad, sigma_lage_m, Kontrolle, Vergleich
+kandidaten(rec, fixes) / beste_drei(k, mitte, streuung) / ausrichten(rec, fixes, wolke_xy)
+bodenebene(punkte) -> {a, b, c, neigung_grad, n_zellen, rms_m}
+bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox, lage, ebene)
+```
+* **Welche drei Fixe:** brauchbar sind Fixe mit Fix (fix_type ≥ 3 oder unbekannt,
+  Status ≥ 0), bekannter Unsicherheit σ ≤ 10 m (zuerst aus der NavSatFix-Kovarianz,
+  sonst eph_cm) und LIO-Pose zur selben Zeit. σ wächst um Tempo × 0,1 s (möglicher
+  Versatz der Zeitstempel). Unter allen Dreiergruppen (je Rasterzelle der beste Fix,
+  höchstens 100) gewinnt die mit dem kleinsten erwarteten RMS-Lagefehler über der
+  Wolke, `2/Σw + E|x−c|²/Σw|d|²` (w = 1/σ²). Je zwei der drei müssen ¼ der
+  Flugausdehnung und 20 s auseinanderliegen (bei kleinen Flügen schrittweise
+  gelockert): GPS-Fehler ändern sich langsam, zwei Fixe kurz nacheinander stützen
+  sich nicht ab. RTK-Fixe gewinnen damit von selbst.
+* **Ausrichtung:** nur Gier und Ost/Nord (gewichteter 2D-Umeyama ohne Maßstab); die
+  Karte ist lotrecht (s. Kippkorrektur). Die übrigen brauchbaren Fixe sind die
+  Kontrolle (Median der Restabweichung), eine Lösung über alle Fixe der Vergleich.
+  Hinweise, wenn keiner der drei RTK ist oder die Drehung unsicherer als 5° ist.
+* **Höhe:** nicht aus dem GPS. Das Bild liegt auf einer Ebene durch den Boden der
+  Wolke (je 2-m-Zelle das 5-%-Quantil der Höhe, Zellen weit über der Ebene
+  schrittweise verworfen), 0,3 m darunter, damit Bodenpunkte sichtbar bleiben.
+* **Bezugssystem:** `GPS_BEZUG = "ITRF2014"`: Fixe ohne Korrekturen und mit eigener
+  RTK-Basis stehen im aktuellen ITRF; vor allem anderen werden sie zur Messepoche
+  nach ETRS89 umgerechnet (Ende 2026 in Gelsenkirchen 0,91 m nach 229°). RTK über
+  SAPOS liefert schon ETRS89, dann `"ETRS89"`.
+* **Bildlage:** UTM-Ausschnitt über der Wolke (0,5–99,5-%-Perzentil + 15 m, auf
+  10 m gerundet, höchstens 3 km), 0,1 m/px, gröber erst über 5000 px. Drei Ecken
+  UTM → ETRS89 → ENU → Welt; UTM ↔ ENU ist auf einigen Kilometern affin
+  (Meridiankonvergenz, Maßstab), die vierte Ecke weicht um weniger als 1 mm ab.
+* Gemessen am Bag 2026-12-14 (F9P ohne RTK-Lösung, σ ≥ 2,3 m): 1113 brauchbare
+  Fixe, Gier erwartet ±2,4°, die übrigen Fixe weichen im Median 12 m ab; Gebäude
+  der Wolke liegen 4–8 m neben denen im Luftbild, die Drehung passt.
+
 ## core/exploration.py
 
 Explorationsgrad: welchen Anteil des Zielgebiets der Flug beobachtet hat — dieselbe
@@ -1086,6 +1153,8 @@ set_temperatur(temp | None); set_temperatur_anzeigen(bool)
 set_mesh(vertices, triangles, normals); set_mesh_farben(rgb, ok); set_mesh_restpunkte(maske)
 set_mesh_schalter(bool, text=None); mesh_an() -> bool
 set_preview_cloud(points | None, color); set_preview_visible(bool)   # zweiter Flug, orange
+set_luftbild(rgb | None, ecken=None, marken=None); luftbild_an() -> bool
+                          # texturiertes Viereck + nummerierte Marken (GPS 1..3, orange)
 set_measure(bool); clear_measure(); cut_planes() -> (unten, oben) | None
 messen_folgt(action)      # Knopf Messen folgt ab jetzt der QAction (aktionsknopf)
 # Signale
@@ -1097,7 +1166,8 @@ Knopf der Aktion `measure` (in `_messen_gruppe`): Freigabe, Tooltip und Haken ko
 von ihr, ein Klick löst sie aus, ihr Handler schaltet `set_measure`. Ohne Aktion
 (Selbsttest) schaltet der Knopf das Messen selbst.
 **Leiste über der Ansicht** (`_leiste_bauen`): Farbe, Punktgröße (Schieber in
-Viertelpixeln), Messen, Temperatur anzeigen, Mesh, Ansicht zurücksetzen und rechts
+Viertelpixeln), Messen, Temperatur anzeigen, Mesh, Luftbild (ein/aus, frei erst mit
+Bild), Ansicht zurücksetzen und rechts
 ein Hinweis zur Maus. Sie ist der einzige Ort für Farbe und Punktgröße; dieselbe
 Farbe trägt das Menü Ansicht ▸ Farbe, beide aus der Tabelle `_FARBEN` in
 `ui/fenster/anzeige.py` (Farbmodi und Farbebenen, fehlende Ebenen grau). Die Leiste
@@ -1142,7 +1212,13 @@ Frames vorladen), UI nie blockieren; Drop-Frames wenn zu langsam (Stamps-basiert
 Zeigt GpsQuality: Ampel (rot/gelb/grün), Kennzahlen-Tabelle (fix_type-Histogramm,
 Satelliten, eph, Baseline), Gründe-Liste, Knopf "Georeferenzierung ausführen"
 (nur aktiv wenn usable) → zeigt GeorefResult (EPSG, RMS, Ursprung) + Hinweistext.
-Signal `georefReady = pyqtSignal(object)`.
+Signal `georefReady = pyqtSignal(object)`. Darunter der Abschnitt **Luftbild**: Knopf
+„Luftbild an den 3 besten Fixen ausrichten“ (frei mit Karte und ≥ 3 Fixen) sendet
+`luftbildGewuenscht`; das Hauptfenster rechnet im Arbeiter (`ui/fenster/luftbild.py`,
+`core.luftbild.berechne`), zeigt das Bild in der 3D-Ansicht und den Bericht über
+`set_luftbild(ergebnis)`. Jedes `set_quality` (neues Bag, neue Karte, Zusammenführen)
+leert ihn und sendet `luftbildVerworfen`, das Fenster nimmt das Bild dann aus der
+Ansicht. Der Inhalt des Reiters liegt in einem Rollbereich.
 
 ## ui/main_window.py — `class MainWindow(QMainWindow)`
 

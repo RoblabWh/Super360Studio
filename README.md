@@ -228,7 +228,8 @@ liegen im Menü **Ablauf** (Öffnen und Export unter **Datei**).
 9. **Export** — berücksichtigt „Nur eingefärbte Punkte".
 
 Dazu die Abschnitte **Anzeige** und **Wiedergabe (RViz)** (s. unten). Der Reiter **GPS**
-zeigt Ampel + Gründe; Georeferenzierung nur bei grün/gelb möglich.
+zeigt Ampel + Gründe; Georeferenzierung nur bei grün/gelb möglich. Dort liegt auch
+der Knopf für das Luftbild unter der Karte (s. „Luftbild“).
 
 ## Explorationsgrad
 
@@ -315,6 +316,8 @@ Oben liegt die **Leiste** wie dort:
   **Ansicht zurücksetzen**.
 * **Mesh** — zeigt statt der Punkte das Dreiecksnetz (Einstellungen im Abschnitt
   **Mesh**); gibt es für diese Einstellungen noch keines, wird es dabei gerechnet.
+* **Luftbild** — blendet das Luftbild unter der Wolke ein und aus (s. „Luftbild“);
+  grau, bis eines geladen ist.
 * **Temperatur anzeigen** (Standard an) — über einem Punkt zeigt die Maus
   seine Temperatur, **in jedem Farbmodus**, sobald es eine Thermal-Mäander-Ebene
   mit Temperaturen gibt.
@@ -994,6 +997,41 @@ danach „Bereit“ — außer ein Schritt läuft, dann bleibt sie bei ihm. Hat 
 eine leere `metadata.yaml` (abgebrochene Aufnahme), wird sie vor dem Abspielen
 einmal rekonstruiert. Dafür braucht es ROS 2 und EPIC (s. „Vor dem ersten Start“).
 
+## Luftbild
+
+Im Reiter **GPS** legt **„Luftbild an den 3 besten Fixen ausrichten“** das Luftbild
+von Geobasis NRW (DOP, 10 cm, frei unter dl-de/zero-2.0) unter die Punktwolke. Es
+braucht eine Karte, GPS-Fixe und Internet; das Bild bleibt im Projekt unter
+`luftbild/` und wird je Ausschnitt nur einmal geladen. Danach springt die Ansicht
+auf die 3D-Karte; der Knopf **Luftbild** in der Leiste blendet es ein und aus, der
+Höhenschnitt lässt es stehen (unteren Griff hochziehen, dann verdecken die
+Bodenpunkte es nicht mehr).
+
+Ausgerichtet wird an **drei GPS-Fixen**: zwei legen die Drehung fest, der dritte
+stützt ab. Gewählt werden die drei, die zusammen Lage **und** Drehung am
+genauesten festlegen — kleine Unsicherheit, weit auseinander (je zwei mindestens
+ein Viertel der Flugausdehnung und 20 s), Drohne möglichst ruhig. RTK-Fixe
+gewinnen damit von selbst. Die drei stehen orange als „GPS 1–3“ in der Ansicht.
+Gedreht wird nur um die Hochachse, die Höhe kommt nicht aus dem GPS: das Bild
+liegt auf einer Ebene durch den Boden der Wolke.
+
+Der Reiter GPS nennt danach Gier, erwartete Genauigkeit, die drei Fixe mit ihrer
+Restabweichung, wie weit die übrigen Fixe abweichen (Kontrolle) und was eine
+Lösung über alle Fixe ergäbe. Liegt keiner der drei als RTK-Fix vor, steht ein
+Hinweis dabei: dann ist das Bild nur so genau wie das GPS.
+
+**RTK-Empfänger:** Hat ein Bag neben einem NavSatFix-Topic `…/fix` den rohen
+UBX-Strom `…/ubx` eines u-blox-Empfängers (ab 2026-12-14: `/gps/f9p/fix`,
+`/gps/f9p/ubx`), nimmt die App diesen Empfänger statt des GPS am Flugregler und
+liest aus dem UBX-Strom RTK Fixed/Float, Satelliten und die echte Genauigkeit
+(hAcc). Der Reiter GPS zeigt dann unter „eph“ diese Genauigkeit in cm.
+
+Grenzen: nur Nordrhein-Westfalen (anderswo meldet die App das, ohne etwas zu
+laden). Die GPS-Koordinaten gelten als ITRF (GPS ohne Korrekturdaten oder eigene
+RTK-Basis) und werden nach ETRS89 umgerechnet, das System des Luftbilds (2026 rund
+0,9 m). Kommt RTK über SAPOS, liefert der Empfänger schon ETRS89; dann
+`GPS_BEZUG = "ETRS89"` in `core/luftbild.py` setzen.
+
 ## Cache
 
 Der Cache liegt **außerhalb** des Repos, per Default unter
@@ -1002,7 +1040,7 @@ die Umgebungsvariable `SUPER360_CACHE_ROOT`.
 
 `<cache_root>/<bagname>-<pfad-hash>/` enthält `recording/` (Punkte/Posen),
 `colors/`, `pano_1920/` (gestitchte JPEGs, Breite fest 1920 px), `extrinsic.json`,
-`settings.json` und `exploration.json` (Explorationsgrad). Löschen ist jederzeit
+`settings.json`, `exploration.json` (Explorationsgrad) und `luftbild/`. Löschen ist jederzeit
 erlaubt (wird neu berechnet). Direkt in `<cache_root>` steht `seitenleiste.json`
 mit der gezogenen Breite der Seitenleiste.
 
@@ -1020,6 +1058,11 @@ Erfolg).
   erkannt** — es ist also kein Empfangsproblem, sondern der Empfänger meldet
   sich beim Autopiloten gar nicht. Die GUI zeigt das als „GPS unbrauchbar" mit
   Gründen; Georeferenzierung und LAS-Export in UTM sind damit nicht möglich.
+  Ab Dezember 2026 gibt es GPS: die Bags vom 2026-12-09 (Flugregler, 3D-Fix) und
+  2026-12-14 (zusätzlich u-blox F9P). Im F9P-Bag vom 2026-12-14 kam **keine
+  RTK-Lösung** zustande: alle 1735 NAV-PVT-Meldungen haben carrSoln=0 und
+  diffSoln=0 (keine Korrekturdaten angekommen), Genauigkeit 2,3 m im besten Fall,
+  6,1 m im Median. Das Luftbild liegt dort 4–8 m neben der Wolke; die Drehung passt.
 - Kamera↔Lidar-Extrinsik ist nicht werksseitig kalibriert; „Automatisch
   kalibrieren (grob)“ ist grob (Rotation, ±wenige Grad) — Feinjustage über die
   Schieber im Abschnitt **Kamera-Kalibrierung**, Ergebnis wird pro Bag gespeichert.

@@ -30,6 +30,12 @@ Actor mit Beleuchtung, folgt Farbmodus, "nur eingefaerbte Punkte" (dann
 fehlen Dreiecke ohne Farbe) und Hoehenschnitt. Als Hybrid bleiben die Punkte
 sichtbar, die nicht vernetzt sind (Laub, Masten, Einzelstrukturen —
 :meth:`CloudView.set_mesh_restpunkte`).
+
+**Luftbild**: :meth:`CloudView.set_luftbild` legt ein Bild als texturiertes
+Viereck in die Szene (Ecken im Weltsystem, gerechnet in core/luftbild.py),
+dazu Marken an den GPS-Fixen, an denen es ausgerichtet ist. Der Schalter
+„Luftbild“ in der Leiste blendet beides ein und aus; der Hoehenschnitt
+laesst es stehen.
 """
 from __future__ import annotations
 
@@ -64,6 +70,7 @@ _DREH = 0.006         # rad je Pixel
 _ZOOM = 0.0012        # je Browser-Pixel Mausrad; eine Raste sind dort 100
 _NICK_MAX = 1.553     # knapp unter 90°, sonst kippt die Hochachse
 _HOVER_PUNKTE = 1_500_000   # so viele Punkte mit Temperatur prueft das Hovern
+_MARKE_FARBE = (1.0, 0.36, 0.0)   # Marken der GPS-Fixe am Luftbild
 
 _CUT_W = 62        # px Gesamtbreite der Leiste
 _CUT_TRACK_W = 10  # px Breite der Schiene
@@ -557,6 +564,8 @@ class CloudView(QtWidgets.QWidget):
         self._mesh_refs: list = []
         self._mesh_an = False
         self._mesh_rest: np.ndarray | None = None   # Punkte, die als Punkte bleiben
+        # Luftbild: texturiertes Viereck plus Marken an den GPS-Fixen
+        self._luftbild_actors: list = []
 
         # EDL (eye-dome lighting) — availability exposed as attribute.
         self.edl_available: bool = False
@@ -660,6 +669,15 @@ class CloudView(QtWidgets.QWidget):
             "Projekt gespeichert; Raster und Detail stehen im Abschnitt Mesh.")
         self._btn_mesh.toggled.connect(self._mesh_umgeschaltet)
         gruppe(self._btn_mesh)
+
+        self._btn_luftbild = QtWidgets.QPushButton("Luftbild")
+        self._btn_luftbild.setCheckable(True)
+        self._btn_luftbild.setEnabled(False)
+        self._btn_luftbild.setToolTip(
+            "Luftbild unter der Wolke ein- und ausblenden. Laden und ausrichten\n"
+            "im Reiter GPS (an den drei besten GPS-Fixen, orange markiert).")
+        self._btn_luftbild.toggled.connect(self._luftbild_sichtbarkeit)
+        gruppe(self._btn_luftbild)
 
         knopf = QtWidgets.QPushButton("Ansicht zurücksetzen")
         knopf.setToolTip("R")
@@ -1338,6 +1356,88 @@ class CloudView(QtWidgets.QWidget):
                 prop.LightingOff()
                 self._renderer.AddActor(actor)
                 self._path_actor = actor
+        self._render()
+
+    # --------------------------------------------------------------- Luftbild
+
+    def set_luftbild(self, rgb: np.ndarray | None, ecken: np.ndarray | None = None,
+                     marken: np.ndarray | None = None) -> None:
+        """Luftbild zeigen (None: entfernen).
+
+        ``rgb`` (H,W,3) uint8, Zeile 0 oben (Norden); ``ecken`` (3,3) im
+        Weltsystem: unten links, unten rechts, oben links des Bildes;
+        ``marken`` (K,3) Positionen, die nummeriert markiert werden.
+        """
+        for a in self._luftbild_actors:
+            self._renderer.RemoveActor(a)
+        self._luftbild_actors = []
+        if rgb is None or ecken is None:
+            still_setzen(self._btn_luftbild, False)
+            self._btn_luftbild.setEnabled(False)
+            self._render()
+            return
+        img = np.ascontiguousarray(np.flipud(np.asarray(rgb, dtype=np.uint8)))
+        h, w = img.shape[:2]
+        data = vtk.vtkImageData()
+        data.SetDimensions(w, h, 1)
+        arr = numpy_to_vtk(img.reshape(-1, 3), deep=True,
+                           array_type=vtk.VTK_UNSIGNED_CHAR)
+        arr.SetNumberOfComponents(3)
+        data.GetPointData().SetScalars(arr)
+        tex = vtk.vtkTexture()
+        tex.SetInputData(data)
+        tex.InterpolateOn()
+        if hasattr(tex, "MipmapOn"):
+            tex.MipmapOn()          # ohne flimmert das Bild aus der Ferne
+        ecken = np.asarray(ecken, dtype=np.float64)
+        ebene = vtk.vtkPlaneSource()
+        ebene.SetOrigin(*ecken[0])
+        ebene.SetPoint1(*ecken[1])
+        ebene.SetPoint2(*ecken[2])
+        mapper = vtk.vtkPolyDataMapper()
+        mapper.SetInputConnection(ebene.GetOutputPort())
+        bild = vtk.vtkActor()
+        bild.SetMapper(mapper)
+        bild.SetTexture(tex)
+        bild.GetProperty().LightingOff()   # Farben wie fotografiert
+        self._luftbild_actors.append(bild)
+
+        if marken is not None and len(marken):
+            seite = float(np.linalg.norm(ecken[1] - ecken[0]))
+            r = min(max(seite / 250.0, 0.25), 2.0)
+            for i, p in enumerate(np.asarray(marken, dtype=np.float64).reshape(-1, 3), 1):
+                kugel = vtk.vtkSphereSource()
+                kugel.SetCenter(*p)
+                kugel.SetRadius(r)
+                kugel.SetThetaResolution(16)
+                kugel.SetPhiResolution(12)
+                km = vtk.vtkPolyDataMapper()
+                km.SetInputConnection(kugel.GetOutputPort())
+                ka = vtk.vtkActor()
+                ka.SetMapper(km)
+                ka.GetProperty().SetColor(*_MARKE_FARBE)
+                ka.GetProperty().LightingOff()
+                txt = vtk.vtkBillboardTextActor3D()
+                txt.SetInput(f"GPS {i}")
+                txt.SetPosition(p[0], p[1], p[2] + 2.5 * r)
+                tp = txt.GetTextProperty()
+                tp.SetFontSize(16)
+                tp.SetBold(True)
+                tp.SetColor(*_MARKE_FARBE)
+                tp.SetJustificationToCentered()
+                self._luftbild_actors.extend([ka, txt])
+        for a in self._luftbild_actors:
+            self._renderer.AddActor(a)
+        self._btn_luftbild.setEnabled(True)
+        still_setzen(self._btn_luftbild, True)
+        self._luftbild_sichtbarkeit(True)
+
+    def luftbild_an(self) -> bool:
+        return bool(self._luftbild_actors) and self._btn_luftbild.isChecked()
+
+    def _luftbild_sichtbarkeit(self, an: bool) -> None:
+        for a in self._luftbild_actors:
+            a.SetVisibility(bool(an))
         self._render()
 
     # --------------------------------------------------------------- options

@@ -1,12 +1,19 @@
-"""GpsPanel: GPS-Qualitätsbericht (Ampel, Kennzahlen, Gründe) + Georeferenzierung."""
+"""GpsPanel: GPS-Qualitätsbericht (Ampel, Kennzahlen, Gründe) + Georeferenzierung.
+
+Darunter der Abschnitt Luftbild: der Knopf meldet nur den Wunsch
+(``luftbildGewuenscht``), gerechnet wird im Arbeiter des Hauptfensters
+(core/luftbild.py); das Ergebnis zeigt :meth:`GpsPanel.set_luftbild`. Neue
+Daten (``set_quality``) verwerfen ein gezeigtes Luftbild und melden das mit
+``luftbildVerworfen``.
+"""
 from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from PyQt5.QtCore import QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
-    QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox,
-    QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox,
+    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 try:
@@ -48,6 +55,8 @@ class GpsPanel(QWidget):
     """Zeigt GpsQuality + startet die Georeferenzierung (QThread-Worker)."""
 
     georefReady = pyqtSignal(object)  # GeorefResult
+    luftbildGewuenscht = pyqtSignal()
+    luftbildVerworfen = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -60,7 +69,17 @@ class GpsPanel(QWidget):
         # Georeferenzierungen).
         self._gen = 0
 
-        root = QVBoxLayout(self)
+        # Alles in einem Rollbereich: mit Ergebnis und Luftbild ist der Reiter
+        # höher als manches Fenster, gedrückt würden die Abschnitte überlappen
+        aussen = QVBoxLayout(self)
+        aussen.setContentsMargins(0, 0, 0, 0)
+        rollen = QScrollArea(self)
+        rollen.setWidgetResizable(True)
+        rollen.setFrameShape(QFrame.NoFrame)
+        inhalt = QWidget(rollen)
+        rollen.setWidget(inhalt)
+        aussen.addWidget(rollen)
+        root = QVBoxLayout(inhalt)
         root.setSpacing(10)
 
         # Ampel
@@ -98,6 +117,7 @@ class GpsPanel(QWidget):
         self._reasons = QListWidget()
         self._reasons.setSelectionMode(QListWidget.NoSelection)
         self._reasons.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._reasons.setMinimumHeight(90)
         rb_lay.addWidget(self._reasons)
         root.addWidget(reasons_box, 1)
 
@@ -130,6 +150,26 @@ class GpsPanel(QWidget):
         self._result_box.setVisible(False)
         root.addWidget(self._result_box)
 
+        # Luftbild
+        lb_box = QGroupBox("Luftbild")
+        lb_lay = QVBoxLayout(lb_box)
+        erkl = QLabel("Luftbild von Geobasis NRW (10 cm) unter die Punktwolke legen.")
+        erkl.setWordWrap(True)
+        lb_lay.addWidget(erkl)
+        self._btn_luftbild = QPushButton("Luftbild an den 3 besten Fixen ausrichten")
+        self._btn_luftbild.setEnabled(False)
+        self._tip_luftbild = (
+            "Ausgerichtet wird an den drei GPS-Fixen, die Lage und Drehung zusammen\n"
+            "am genauesten festlegen: kleine Unsicherheit, weit auseinander, Drohne\n"
+            "möglichst ruhig. RTK-Fixe gewinnen, wo es sie gibt.")
+        self._btn_luftbild.clicked.connect(self.luftbildGewuenscht.emit)
+        lb_lay.addWidget(self._btn_luftbild)
+        self._lbl_luftbild = QLabel("")
+        self._lbl_luftbild.setWordWrap(True)
+        self._lbl_luftbild.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lb_lay.addWidget(self._lbl_luftbild)
+        root.addWidget(lb_box)
+
     # ------------------------------------------------------------------ API
     def set_quality(self, quality: georef.GpsQuality, fixes: Sequence,
                     recording) -> None:
@@ -138,6 +178,14 @@ class GpsPanel(QWidget):
         self._quality, self._fixes, self._recording = quality, fixes, recording
         self._result_box.setVisible(False)
         self._progress_lbl.setText("")
+        # Ein Luftbild gehört zu Karte und Fixen von eben
+        self.set_luftbild(None)
+        self.luftbildVerworfen.emit()
+        self._btn_luftbild.setEnabled(quality is not None and recording is not None
+                                      and len(fixes or ()) >= 3)
+        self._btn_luftbild.setToolTip(
+            self._tip_luftbild if recording is not None
+            else "Zuerst Punktwolke berechnen (FAST-LIO2).")
 
         if quality is None:
             self._set_dot("grau")
@@ -247,6 +295,31 @@ class GpsPanel(QWidget):
         self._progress_lbl.setText("Georeferenzierung fehlgeschlagen.")
         QMessageBox.critical(self, "Georeferenzierung fehlgeschlagen", message)
 
+    def set_luftbild(self, ergebnis) -> None:
+        """Ergebnis von core.luftbild.berechne zeigen (None: leeren)."""
+        if ergebnis is None:
+            self._lbl_luftbild.setText("")
+            return
+        lage = ergebnis.lage
+        zeilen = [f"<b>Gier {lage.gier_grad:.2f}°</b> (erwartet ±{lage.sigma_gier_grad:.2f}°), "
+                  f"Lage über der Wolke erwartet ±{lage.sigma_lage_m:.2f} m — aus "
+                  f"{lage.n_kandidaten} brauchbaren Fixen gewählt:"]
+        for i, f in enumerate(lage.fixe, 1):
+            zeilen.append(f"&nbsp;&nbsp;GPS {i}: {f.t_flug_s:.1f} s nach Start, {f.art}, "
+                          f"σ {f.sigma_m:.2f} m, Rest {f.rest_m:.2f} m")
+        if lage.kontrolle_median_m is not None:
+            zeilen.append(f"Übrige Fixe weichen im Median {lage.kontrolle_median_m:.2f} m "
+                          f"ab (ihre σ im Median {lage.kontrolle_sigma_m:.2f} m).")
+        if lage.gier_alle_grad is not None:
+            zeilen.append(f"Über alle Fixe wäre die Gier {lage.gier_alle_grad:.2f}°, "
+                          f"die Mitte {lage.versatz_alle_m:.2f} m versetzt.")
+        for h in lage.hinweise:
+            zeilen.append(f"<span style='color:#fdd835'>Hinweis: {h}</span>")
+        h, w = ergebnis.bild.shape[:2]
+        zeilen.append(f"Bild {w}×{h} px, {ergebnis.res_m:.2f} m/px. Zu sehen im Reiter "
+                      "3D-Karte (Knopf „Luftbild“ in der Leiste), die drei Fixe orange.")
+        self._lbl_luftbild.setText("<br>".join(zeilen))
+
     def shutdown(self) -> None:
         """Vor dem Beenden der Anwendung aufrufen: wartet auf den Align-Worker.
 
@@ -346,6 +419,27 @@ if __name__ == "__main__":
     p2 = os.path.join(EVID, "panel_synthetic_result.png")
     panel.grab().save(p2)
     print("PNG:", p2)
+
+    # --- Luftbild: Knopf meldet den Wunsch, Ergebnis zeigen, neue Daten verwerfen
+    from core import luftbild as luftbild_mod
+    assert panel._btn_luftbild.isEnabled(), "Luftbild-Knopf muss mit Karte aktiv sein"
+    gewuenscht, verworfen = [], []
+    panel.luftbildGewuenscht.connect(lambda: gewuenscht.append(1))
+    panel.luftbildVerworfen.connect(lambda: verworfen.append(1))
+    panel._btn_luftbild.click()
+    assert gewuenscht == [1]
+    lage_lb = luftbild_mod.ausrichten(rec, fixes_syn, traj[:, :2])
+    erg_lb = SimpleNamespace(lage=lage_lb, bild=np.zeros((1700, 2400, 3), np.uint8),
+                             res_m=0.1)
+    panel.set_luftbild(erg_lb)
+    app.processEvents()
+    text_lb = panel._lbl_luftbild.text()
+    assert "GPS 3" in text_lb and f"{lage_lb.gier_grad:.2f}°" in text_lb, text_lb
+    p_lb = os.path.join(EVID, "panel_luftbild.png")
+    panel.grab().save(p_lb)
+    print("PNG:", p_lb, f"(Gier {lage_lb.gier_grad:.2f}°)")
+    panel.set_quality(qual_syn, fixes_syn, rec)
+    assert verworfen == [1] and panel._lbl_luftbild.text() == ""
 
     # --- realer seg0-Fall (GPS tot) ---
     from pathlib import Path
