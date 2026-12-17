@@ -1,8 +1,11 @@
 """GpsPanel: GPS-Qualitätsbericht (Ampel, Kennzahlen, Gründe) + Georeferenzierung.
 
-Abschnitt „GPS verbessern (SAPOS NRW)“: zeigt, ob SAPOS-Zugangsdaten
-hinterlegt sind (core.sapos, app-weit); der Knopf meldet ``saposZugangGewuenscht``,
-das Hauptfenster öffnet den Dialog und ruft danach :meth:`GpsPanel.zeige_sapos_zugang`.
+Abschnitt „GPS verbessern (SAPOS NRW)“: „Mit SAPOS nachrechnen (PPK)“ meldet
+``ppkGewuenscht``, der Haken „Nachgerechnete Positionen verwenden“
+``ppkUmgeschaltet``; gerechnet und umgeschaltet wird im Hauptfenster
+(ui/fenster/sapos.py, core/ppk.py), das Ergebnis zeigt :meth:`GpsPanel.set_ppk`,
+die Freigabe :meth:`GpsPanel.set_ppk_moeglich`. Darunter, ob SAPOS-Zugangsdaten
+hinterlegt sind; „SAPOS-Zugangsdaten …“ meldet ``saposZugangGewuenscht``.
 
 Darunter der Abschnitt Luftbild: der Knopf meldet nur den Wunsch
 (``luftbildGewuenscht``), gerechnet wird im Arbeiter des Hauptfensters
@@ -16,7 +19,8 @@ from typing import Optional, Sequence
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
-    QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox,
+    QCheckBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QListWidget,
+    QMessageBox,
     QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -62,6 +66,8 @@ class GpsPanel(QWidget):
     luftbildGewuenscht = pyqtSignal()
     luftbildVerworfen = pyqtSignal()
     saposZugangGewuenscht = pyqtSignal()
+    ppkGewuenscht = pyqtSignal()
+    ppkUmgeschaltet = pyqtSignal(bool)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -130,14 +136,28 @@ class GpsPanel(QWidget):
         sp_box = QGroupBox("GPS verbessern (SAPOS NRW)")
         sp_lay = QVBoxLayout(sp_box)
         sp_erkl = QLabel(
-            "Mit Referenzdaten des SAPOS NRW lassen sich die GPS-Positionen des F9P "
-            "nachträglich von Metern auf Zentimeter bis Dezimeter verbessern. Dafür "
-            "Nutzerkennung und Passwort von SAPOS NRW hinterlegen (kostenlos, "
-            f"<a href='{sapos.REGISTRIERUNG}'>registrierung.saposnrw.de</a>).")
+            "Rechnet die Positionen des F9P aus seinen Rohdaten nach (PPK), gegen die "
+            "nächste SAPOS-Referenzstation (offene Tagesdaten, 15 s, erscheinen nach "
+            "einigen Tagen). Bei gutem Empfang Zentimeter bis Dezimeter. Jede Position "
+            "wird an der LiDAR-Bahn geprüft, ihre Unsicherheit danach gesetzt.")
         sp_erkl.setWordWrap(True)
         sp_erkl.setOpenExternalLinks(True)
         sp_erkl.setTextInteractionFlags(Qt.TextBrowserInteraction)
         sp_lay.addWidget(sp_erkl)
+        ppk_zeile = QHBoxLayout()
+        self._btn_ppk = QPushButton("Mit SAPOS nachrechnen (PPK)")
+        self._btn_ppk.setEnabled(False)
+        self._btn_ppk.clicked.connect(self.ppkGewuenscht.emit)
+        ppk_zeile.addWidget(self._btn_ppk, 0)
+        self._chk_ppk = QCheckBox("Nachgerechnete Positionen verwenden")
+        self._chk_ppk.setEnabled(False)
+        self._chk_ppk.toggled.connect(self.ppkUmgeschaltet.emit)
+        ppk_zeile.addWidget(self._chk_ppk, 1)
+        sp_lay.addLayout(ppk_zeile)
+        self._lbl_ppk = QLabel("")
+        self._lbl_ppk.setWordWrap(True)
+        self._lbl_ppk.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        sp_lay.addWidget(self._lbl_ppk)
         sp_zeile = QHBoxLayout()
         self._lbl_sapos = QLabel("")
         self._lbl_sapos.setWordWrap(True)
@@ -326,6 +346,27 @@ class GpsPanel(QWidget):
         self._progress_lbl.setText("Georeferenzierung fehlgeschlagen.")
         QMessageBox.critical(self, "Georeferenzierung fehlgeschlagen", message)
 
+    def set_ppk_moeglich(self, moeglich: bool, grund: str = "") -> None:
+        """Knopf „Mit SAPOS nachrechnen“ freigeben; ``grund`` als Tooltip, wenn nicht."""
+        self._btn_ppk.setEnabled(bool(moeglich))
+        self._btn_ppk.setToolTip("" if moeglich else grund)
+
+    def set_ppk(self, ergebnis, an: bool) -> None:
+        """Ergebnis von core.ppk zeigen (None: leeren) und den Haken setzen."""
+        self._chk_ppk.blockSignals(True)
+        self._chk_ppk.setChecked(bool(an and ergebnis is not None))
+        self._chk_ppk.blockSignals(False)
+        self._chk_ppk.setEnabled(ergebnis is not None)
+        if ergebnis is None:
+            self._lbl_ppk.setText("")
+            return
+        zeilen = ergebnis.bericht()
+        text = [f"<b>{zeilen[0]}</b>"] + [z.strip() for z in zeilen[1:]
+                                         if not z.strip().startswith("Hinweis")]
+        text += [f"<span style='color:#fdd835'>{z.strip()}</span>"
+                 for z in zeilen[1:] if z.strip().startswith("Hinweis")]
+        self._lbl_ppk.setText("<br>".join(text))
+
     def zeige_sapos_zugang(self) -> None:
         """Zeile „SAPOS-Zugang: …“ neu aus den hinterlegten Daten."""
         try:
@@ -334,9 +375,12 @@ class GpsPanel(QWidget):
             self._lbl_sapos.setText(f"<span style='color:#e53935'>{exc}</span>")
             return
         if da:
-            self._lbl_sapos.setText(f"SAPOS-Zugang hinterlegt für „{da[0]}“.")
+            self._lbl_sapos.setText(f"SAPOS-Zugang hinterlegt für „{da[0]}“ (für Daten "
+                                    "einer virtuellen Station am Flugort, noch nicht "
+                                    "angebunden).")
         else:
-            self._lbl_sapos.setText("Noch kein SAPOS-Zugang hinterlegt.")
+            self._lbl_sapos.setText("Kein SAPOS-Zugang hinterlegt (für PPK mit den "
+                                    "offenen Tagesdaten nicht nötig).")
 
     def set_luftbild(self, ergebnis) -> None:
         """Ergebnis von core.luftbild.berechne zeigen (None: leeren)."""
@@ -469,7 +513,7 @@ if __name__ == "__main__":
         _alt = os.environ.get("SUPER360_SAPOS_ZUGANG")
         os.environ["SUPER360_SAPOS_ZUGANG"] = os.path.join(_tmp, "zugang.json")
         panel.zeige_sapos_zugang()
-        assert "Noch kein" in panel._lbl_sapos.text()
+        assert "Kein SAPOS-Zugang" in panel._lbl_sapos.text()
         sapos.zugang_speichern("probe", "x")
         panel.zeige_sapos_zugang()
         assert "„probe“" in panel._lbl_sapos.text(), panel._lbl_sapos.text()
@@ -482,6 +526,29 @@ if __name__ == "__main__":
         else:
             os.environ["SUPER360_SAPOS_ZUGANG"] = _alt
     panel.zeige_sapos_zugang()
+
+    # --- PPK: Freigabe, Knopf, Ergebnis und Haken
+    panel.set_ppk_moeglich(False, "RTKLIB fehlt")
+    assert not panel._btn_ppk.isEnabled() and panel._btn_ppk.toolTip() == "RTKLIB fehlt"
+    panel.set_ppk_moeglich(True)
+    wunsch, schalter = [], []
+    panel.ppkGewuenscht.connect(lambda: wunsch.append(1))
+    panel.ppkUmgeschaltet.connect(schalter.append)
+    panel._btn_ppk.click()
+    assert wunsch == [1]
+    from core import ppk as ppk_mod
+    erg_ppk = ppk_mod.PpkErgebnis(epochen={}, station="ESSEN (2582)", abstand_km=12.9,
+                                  anzahl={"Fixed": 18, "Float": 535, "DGPS": 489},
+                                  n_fixe=1735, n_uebernommen=1019, rest_median_m=3.86,
+                                  sigma_median_m=4.09, cn0_l1=28.0,
+                                  hinweise=["schwacher Empfang"])
+    panel.set_ppk(erg_ppk, True)
+    assert panel._chk_ppk.isChecked() and panel._chk_ppk.isEnabled() and schalter == []
+    assert "ESSEN" in panel._lbl_ppk.text() and "schwacher Empfang" in panel._lbl_ppk.text()
+    panel._chk_ppk.click()
+    assert schalter == [False]
+    panel.set_ppk(None, False)
+    assert not panel._chk_ppk.isEnabled() and panel._lbl_ppk.text() == ""
 
     # --- Luftbild: Knopf meldet den Wunsch, Ergebnis zeigen, neue Daten verwerfen
     from core import luftbild as luftbild_mod

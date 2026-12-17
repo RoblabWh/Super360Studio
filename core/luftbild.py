@@ -72,6 +72,8 @@ _ZEITVERSATZ_S = 0.1         # angenommener Versatz GPS- zu LIO-Zeitstempeln
 _MAX_KANDIDATEN = 100        # Dreiergruppen: C(100, 3) = 161 700
 _MIN_ABSTAND_ANTEIL = 0.25   # je zwei der drei Fixe: Anteil der Flugausdehnung
 _MIN_ZEITABSTAND_S = 20.0    # je zwei der drei Fixe
+_MAX_PRUEF_DREIER = 300      # so viele Dreiergruppen werden an den übrigen Fixen geprüft
+_MIN_KONTROLLE = 5           # so viele übrige Fixe braucht die Prüfung
 _RAND_M = 15.0               # Bildrand um die Wolke
 _MAX_SEITE_M = 3000.0
 _MAX_PIXEL = 5000            # Grenze des Dienstes je Seite
@@ -268,12 +270,19 @@ def _vorauswahl(k: Kandidaten, n_max: int = _MAX_KANDIDATEN) -> np.ndarray:
 
 
 def beste_drei(k: Kandidaten, wolke_mitte: np.ndarray, wolke_streuung: float
-               ) -> tuple[np.ndarray, float, float]:
+               ) -> tuple[np.ndarray, float, float, float | None]:
     """Die drei Fixe mit dem kleinsten erwarteten Lagefehler über der Wolke.
 
     ``wolke_mitte`` (2,) und ``wolke_streuung`` = E|x−μ|² der Wolke in der
     Ebene (LIO-Welt). Liefert (Positionen in k, erwarteter RMS-Lagefehler [m],
-    erwartete Gier-Unsicherheit [Grad]).
+    erwartete Gier-Unsicherheit [Grad], Stützung).
+
+    Drei Fixe können sich nicht gegenseitig kontrollieren: einer mit
+    Meterfehler, dessen σ zu klein angegeben ist, zöge das Bild mit. Darum
+    werden die ``_MAX_PRUEF_DREIER`` Gruppen mit kleinstem Lagefehler an allen
+    übrigen Fixen geprüft (Stützung = Median von Rest/σ, ideal 1,18): gewählt
+    wird die mit kleinstem Lagefehler unter denen, die fast so gut gestützt sind
+    wie die beste und deren eigene drei Fixe nicht über 3σ danebenliegen.
     """
     wahl = _vorauswahl(k)
     trip = np.asarray(list(combinations(range(len(wahl)), 3)), dtype=np.int64)
@@ -299,13 +308,34 @@ def beste_drei(k: Kandidaten, wolke_mitte: np.ndarray, wolke_streuung: float
     S = (w * ((P - c[:, None, :]) ** 2).sum(axis=2)).sum(axis=1)
     S = np.maximum(S, 1e-12)
     J = 2.0 / W + (wolke_streuung + ((c - wolke_mitte) ** 2).sum(axis=1)) / S
-    b = int(np.argmin(J))
-    return trip[b], float(math.sqrt(J[b])), float(math.degrees(math.sqrt(1.0 / S[b])))
+    folge = np.argsort(J, kind="stable")[:_MAX_PRUEF_DREIER]
+    b, stuetz = int(folge[0]), None
+    if len(k.index) - 3 >= _MIN_KONTROLLE:
+        werte = []
+        for j in folge:
+            d = trip[j]
+            g, t = starr_2d(k.lio[d, :2], k.enu[d, :2], 1.0 / k.sigma_eff[d] ** 2)
+            cg, sg = math.cos(g), math.sin(g)
+            r = np.linalg.norm(k.lio[:, :2] @ np.array([[cg, -sg], [sg, cg]]).T + t
+                               - k.enu[:, :2], axis=1) / k.sigma_eff
+            eigen = np.zeros(len(r), dtype=bool)
+            eigen[d] = True
+            werte.append((float(np.median(r[~eigen])), float(r[eigen].max())))
+        beste = min(v[0] for v in werte)
+        grenze = max(1.3 * beste, beste + 0.2)
+        for j, (med, eig) in zip(folge, werte):
+            if med <= grenze and eig <= 3.0:
+                b, stuetz = int(j), med
+                break
+        else:
+            b, stuetz = int(folge[0]), werte[0][0]
+    return (trip[b], float(math.sqrt(J[b])), float(math.degrees(math.sqrt(1.0 / S[b]))),
+            stuetz)
 
 
 # ------------------------------------------------------------ Ausrichtung
 
-def _starr_2d(p: np.ndarray, q: np.ndarray, w: np.ndarray) -> tuple[float, np.ndarray]:
+def starr_2d(p: np.ndarray, q: np.ndarray, w: np.ndarray) -> tuple[float, np.ndarray]:
     """Gier und Verschiebung, die p (LIO, xy) gewichtet auf q (ENU, xy) legen."""
     w = w / w.sum()
     pm, qm = w @ p, w @ q
@@ -401,10 +431,10 @@ def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str | None = N
         xy = k.lio[:, :2]
     mitte = xy.mean(axis=0)
     streuung = float(np.mean(((xy - mitte) ** 2).sum(axis=1)))
-    drei, sigma_lage, sigma_gier = beste_drei(k, mitte, streuung)
+    drei, sigma_lage, sigma_gier, stuetzung = beste_drei(k, mitte, streuung)
 
     w3 = 1.0 / k.sigma_eff[drei] ** 2
-    gier, t = _starr_2d(k.lio[drei, :2], k.enu[drei, :2], w3)
+    gier, t = starr_2d(k.lio[drei, :2], k.enu[drei, :2], w3)
     dz = float(np.average(k.enu[drei, 2] - k.lio[drei, 2], weights=w3))
     T = _matrix(gier, t, dz)
 
@@ -428,7 +458,7 @@ def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str | None = N
         kontrolle = float(np.median(rest(uebrige)))
         kontrolle_sigma = float(np.median(k.sigma[uebrige]))
         if len(k.index) >= 5:
-            g_a, t_a = _starr_2d(k.lio[:, :2], k.enu[:, :2], 1.0 / k.sigma_eff ** 2)
+            g_a, t_a = starr_2d(k.lio[:, :2], k.enu[:, :2], 1.0 / k.sigma_eff ** 2)
             T_a = _matrix(g_a, t_a)
             gier_alle = math.degrees(g_a)
             m3 = np.array([mitte[0], mitte[1], 0.0])
@@ -441,6 +471,10 @@ def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str | None = N
                                        max(f.sigma_m for f in fixe)))
         hinweise.append("keiner der drei Fixe ist RTK – die Lage ist nur so genau "
                         f"wie das GPS (σ {lo if lo == hi else lo + '–' + hi} m).")
+    if stuetzung is not None and stuetzung > 2.0:
+        hinweise.append(f"die übrigen Fixe stützen die Lösung schlecht (Rest im Median "
+                        f"{stuetzung:.1f} σ statt ~1,2 σ) — die angegebenen "
+                        "Unsicherheiten der Fixe sind zu klein.")
     if sigma_gier > 5.0:
         hinweise.append(f"die Drehung ist unsicher (±{sigma_gier:.1f}°): die "
                         "brauchbaren Fixe liegen zu dicht beieinander.")
@@ -778,6 +812,18 @@ if __name__ == "__main__":
     fehler_i = float(np.median(np.linalg.norm(d_i[:, :2], axis=1)))
     log(f"alle als ITRF gerechnet: Lagefehler {fehler_i:.2f} m (je Fix: {fehler * 100:.1f} cm)")
     assert 0.8 < fehler_i < 1.0, fehler_i
+
+    # ---------- 1b: ein falscher „RTK-Fix“ (σ 2 cm, 8 m daneben) wird nicht gewählt
+    log("=== 1b: falscher RTK-Fix ===")
+    falsch = fix_bei(t0 + 230.0, 0.02, 6, 0.0)
+    q_f = georef.llh_to_enu(np.r_[falsch.lat], np.r_[falsch.lon], np.r_[falsch.alt],
+                            origin_w)[0] + np.array([6.0, -5.3, 0.0])
+    falsch.lat, falsch.lon, falsch.alt = georef.enu_to_llh(q_f, origin_w)[0]
+    lage_f = ausrichten(rec, sorted(fixes + [falsch], key=lambda x: x.stamp), pos[:, :2])
+    gew_f = sorted(round(f.stamp - t0) for f in lage_f.fixe)
+    log(f"gewählt bei {gew_f} s, Gierfehler {lage_f.gier_grad - 37.0:+.4f}°")
+    assert 230 not in gew_f, gew_f
+    assert abs(lage_f.gier_grad - 37.0) < 0.05
 
     # ---------- 2: nur GPS, alle Fixe auf engem Raum -> Hinweis auf unsichere Drehung
     log("=== 2: Fixe dicht beieinander ===")

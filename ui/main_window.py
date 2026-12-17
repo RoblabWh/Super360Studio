@@ -153,6 +153,10 @@ class MainWindow(GrundgeruestMixin,
         self._valid: Optional[np.ndarray] = None
         self._fixes: Optional[list] = None
         self._quality = None
+        # Nachgerechnete GPS-Positionen (core.ppk): Ergebnis und die Originalfixe
+        # des Empfängers, solange _fixes die nachgerechneten hält
+        self._ppk = None
+        self._fixes_roh: Optional[list] = None
         # Explorationsgrad des offenen Bags (core.exploration.Explorationsgrad)
         self._exploration = None
         self._georef = None
@@ -360,6 +364,8 @@ class MainWindow(GrundgeruestMixin,
         self._gps_panel.luftbildGewuenscht.connect(self._on_luftbild_gewuenscht)
         self._gps_panel.luftbildVerworfen.connect(self._on_luftbild_verworfen)
         self._gps_panel.saposZugangGewuenscht.connect(self._on_sapos_zugang)
+        self._gps_panel.ppkGewuenscht.connect(self._on_ppk_gewuenscht)
+        self._gps_panel.ppkUmgeschaltet.connect(self._on_ppk_umgeschaltet)
 
         # -------------------------------------------------------- Timerstart
         # Die RViz-Knoepfe folgen der Prozesslage erst, wenn alles steht.

@@ -74,6 +74,8 @@ class GrundgeruestMixin:
             if busy and not can_cancel else "")
         # Starten der RViz-Wiedergabe hängt am laufenden Schritt
         self._refresh_rviz_state()
+        # Nachrechnen der GPS-Positionen (Knopf im Reiter GPS, kein Befehl)
+        self._ppk_freigabe()
 
     def _freigabe_teile(self) -> dict:
         """Die installierten Teile, wie die Befehlstabelle sie prüft.

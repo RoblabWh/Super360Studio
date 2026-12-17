@@ -324,8 +324,8 @@ def hole_station_tag(tag: date, kennung: str, ziel_dir: str, progress_cb=None,
         datei = _HttpDatei(url, cancel)
     except FileNotFoundError:
         raise RuntimeError(f"Das SAPOS-Archiv hat den {tag:%d.%m.%Y} noch nicht — es "
-                           "erscheint mit einigen Tagen Verzögerung. Mit SAPOS-Zugang "
-                           "gibt es die Daten sofort (Werkzeuge ▸ SAPOS-Zugang).") from None
+                           "erscheint mit einigen Tagen Verzögerung; später noch einmal "
+                           "versuchen.") from None
     with zipfile.ZipFile(datei) as zf:
         namen = zf.namelist()
         obs = [n for n in namen if os.path.basename(n).startswith(f"{kennung}00")

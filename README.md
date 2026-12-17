@@ -1037,11 +1037,47 @@ Fix.
 Nutzerkennung und Passwort von SAPOS NRW hinterlegen (Registrierung kostenlos unter
 registrierung.saposnrw.de) und mit „Anmeldung prüfen“ testen. Sie liegen in
 `~/.config/super360studio/sapos_zugang.json`, nur für dich lesbar, nie im Projekt
-oder in einem Export. Sie sind für das Nachrechnen RTK-genauer Positionen aus den
-Rohdaten des F9P gedacht (PPK). Stand 2026-12-17 vorbereitet: Stationswahl,
-Referenzdaten aus dem offenen SAPOS-Archiv (15 s, mit einigen Tagen Verzögerung)
-und das Entpacken (`core/sapos.py`); das Nachrechnen selbst braucht RTKLIB und ist
-noch nicht eingebaut.
+oder in einem Export. Gedacht sind sie für Daten einer virtuellen Referenzstation
+direkt am Flugort (1 s, sofort verfügbar); die SAPOS-Webanwendung gibt die aber nur
+als Bestellung in der Web-Oberfläche heraus, das ist noch nicht angebunden. Das
+Nachrechnen (PPK, s. unten) braucht keinen Zugang, es nimmt die offenen Tagesdaten.
+
+## PPK: GPS mit SAPOS nachrechnen
+
+Im Reiter **GPS** unter „GPS verbessern (SAPOS NRW)“ rechnet **„Mit SAPOS
+nachrechnen (PPK)“** die Positionen des F9P aus seinen Rohdaten nach (UBX-Strom
+`/gps/f9p/ubx` im Bag), gegen die nächste SAPOS-Referenzstation. Deren Tagesdaten
+(15 s) holt die App ohne Anmeldung aus dem offenen SAPOS-Archiv; sie erscheinen dort
+mit einigen Tagen Verzögerung. Das Ergebnis bleibt im Projekt (`ppk/`) und gilt beim
+nächsten Öffnen wieder; der Haken **„Nachgerechnete Positionen verwenden“** schaltet
+zu den Originalfixen des Empfängers zurück. Georeferenz und Luftbild rechnen danach
+mit den gewählten Fixen; ein vorhandenes Luftbild wird beim Umschalten verworfen.
+
+Jede nachgerechnete Position wird an der LiDAR-Bahn geprüft: Passt sie dort nur auf
+Meter, bekommt sie diese Meter als Unsicherheit, auch wenn RTKLIB Zentimeter angibt.
+Der Bericht nennt Referenzstation und Abstand, wie viele Epochen Fixed, Float und DGPS
+wurden, den Rest gegen die LiDAR-Bahn und die Signalstärke am F9P.
+
+**Ergebnis am Bag 2026-12-14:** 18 Fixed, 535 Float, 489 DGPS; der Rest gegen die
+LiDAR-Bahn sinkt von 9,7 m auf 3,9 m, Zentimeter gibt es nicht. Grund ist der
+Empfang: GPS L1 kommt mit 28 dB-Hz an (eine freie Antenne hat 40–50), nur 9
+Satelliten je Epoche. Antenne, Kabel und freie Sicht nach oben prüfen; die Aufnahme
+lief getragen zwischen Gebäuden und unter Bäumen.
+
+**RTKLIB** (rtklibexplorer demo5, b34k) wird gebraucht und ist nicht Teil von
+`installieren.sh`. Einmal bauen, ohne sudo:
+
+```bash
+git clone --depth 1 --branch b34k https://github.com/rtklibexplorer/RTKLIB.git ~/rtklib-b34k
+make -C ~/rtklib-b34k/app/consapp/convbin/gcc
+make -C ~/rtklib-b34k/app/consapp/rnx2rtkp/gcc
+mkdir -p ~/rtklib-b34k/bin
+cp ~/rtklib-b34k/app/consapp/convbin/gcc/convbin ~/rtklib-b34k/bin/
+cp ~/rtklib-b34k/app/consapp/rnx2rtkp/gcc/rnx2rtkp ~/rtklib-b34k/bin/
+```
+
+Die App sucht `convbin` und `rnx2rtkp` in `~/rtklib-b34k/bin`, in `$SUPER360_RTKLIB`
+und im PATH; fehlen sie, sagt der Tooltip des Knopfes das.
 
 ## Cache
 

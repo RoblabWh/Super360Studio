@@ -32,6 +32,7 @@ Super360Studio/
     georef.py            # GPS-Qualitätsprüfung + Ausrichtung LIO-Trajektorie ↔ ENU, Export
     luftbild.py          # Luftbild (Geobasis NRW) an den 3 besten GPS-Fixen unter die Karte legen
     sapos.py             # SAPOS NRW: Zugangsdaten, Referenzstationen, RINEX aus dem Archiv
+    ppk.py               # F9P-Rohdaten mit RTKLIB gegen SAPOS nachrechnen, an der LiDAR-Bahn prüfen
     merge.py             # zwei Aufzeichnungen ausrichten (Lotausgleich, FGR+ICP) und zusammenschreiben
     meander.py           # Hülle um colorize_pipeline: DJI-Mäanderflug → Farbebene
     optik.py             # Optik der Mäanderkameras einmessen: Höhe, Brennweite, Thermalkamera
@@ -70,7 +71,7 @@ Super360Studio/
       mesh.py            #   Abschnitt Mesh, Mesh in der 3D-Ansicht
       export.py          #   Abschnitt Export, Statuszeile Georeferenz
       luftbild.py        #   Luftbild unter der Karte (Knopf im Reiter GPS)
-      sapos.py           #   Werkzeuge ▸ SAPOS-Zugang
+      sapos.py           #   Werkzeuge ▸ SAPOS-Zugang, GPS mit SAPOS nachrechnen (PPK)
       anzeige.py         #   Abschnitt Anzeige, Farbebenen, Farbe und Punktgröße, Menü Ansicht
       wiedergabe.py      #   Abschnitt Wiedergabe (RViz), eigener RViz-Arbeiter
       autotest.py        #   Autotest-Haken (SUPER360_AUTOTEST)
@@ -200,6 +201,9 @@ cache/<bag_dir_name>-<md5(abspath)[:8]>/
   luftbild/             # dop_<e0>_<n0>_<e1>_<n1>_<m/px>.jpg (+ .json: Dienst, Ausschnitt,
                         # Abrufzeit) und ausrichtung.json der letzten Ausrichtung
                         # (s. core/luftbild.py); das Bild wird je Ausschnitt einmal geladen
+  ppk/                  # rover.ubx/.obs/.nav, ppk.conf, ppk.pos und ppk.json (Ergebnis je
+                        # Epoche, s. core/ppk.py); wird beim Öffnen wieder angewandt
+<cache_root>/sapos/     # Stationsparameter.zip und rinex/ (Tagesdaten je Station), app-weit
 ```
 
 ## core/bag_reader.py
@@ -1037,6 +1041,12 @@ kandidaten(rec, fixes) / beste_drei(k, mitte, streuung) / ausrichten(rec, fixes,
 bodenebene(punkte) -> {a, b, c, neigung_grad, n_zellen, rms_m}
 bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox, lage, ebene)
 ```
+* **Gegen Ausreißer:** Die 300 Dreiergruppen mit kleinstem Lagefehler werden an
+  allen übrigen Fixen geprüft (Stützung = Median von Rest/σ, ideal 1,18). Gewählt
+  wird die mit kleinstem Lagefehler unter denen, die höchstens 1,3-mal (bzw.
+  +0,2) so schlecht gestützt sind wie die beste und deren eigene drei Fixe nicht
+  über 3σ danebenliegen. Ohne das nahm der Selbsttest einen falschen „RTK-Fix“
+  (σ 2 cm, 8 m daneben) und lag 2,45° falsch.
 * **Welche drei Fixe:** brauchbar sind Fixe mit Fix (fix_type ≥ 3 oder unbekannt,
   Status ≥ 0), bekannter Unsicherheit σ ≤ 10 m (zuerst aus der NavSatFix-Kovarianz,
   sonst eph_cm) und LIO-Pose zur selben Zeit. σ wächst um Tempo × 0,1 s (möglicher
@@ -1100,6 +1110,43 @@ utc_tage(t0, t1) -> [date]
   (`k&Wert` beginnt einen Bogen, eine Lücke beendet ihn). Geprüft an Essen
   2026-12-14: 5760 Epochen, glatte zweite Differenzen, Code minus Phase ändert sich
   von Epoche zu Epoche um 0,24 m (Code-Rauschen).
+
+## core/ppk.py
+
+Nachrechnen der F9P-Positionen (PPK), Qt-frei. Braucht RTKLIB: rtklibexplorer demo5
+b34k, gebaut in `~/rtklib-b34k/bin` (README, Abschnitt PPK); `werkzeuge()` sucht dort,
+in `$SUPER360_RTKLIB` und im PATH.
+```python
+rechne(bag, fixes, rec, ppk_dir, sapos_dir, progress_cb=None, cancel=None) -> PpkErgebnis
+wende_an(fixes, epochen) -> list          # Kopien mit nachgerechneter Lage, Rest unverändert
+laden(ppk_dir) -> PpkErgebnis | None      # ppk/ppk.json
+lio_pruefung(rec, stamps, enu, sigma_rtk) -> {sigma, rest, mit_bahn, rest_median}
+lies_pos(pfad) / schreibe_konfig(pfad, basis_xyz, arp) / obs_zeitraum(pfad) / cn0_median(pfad)
+```
+* **Ablauf:** UBX-Strom (`BagReader.read_ubx`) → `convbin` (RINEX 3.04) → nächste
+  SAPOS-Station (> 70 km: Abbruch) und ihre Tagesdaten je UTC-Tag (core.sapos) →
+  `rnx2rtkp` kinematisch mit `KONFIG` (vorwärts + rückwärts, GPS/GLO/GAL/BDS,
+  GLONASS ohne Mehrdeutigkeit, fix-and-hold, `misc-timeinterp` für die 15-s-Basis),
+  Basis an der Sitelog-Koordinate mit ARP-Exzentrizität (ohne ANTEX).
+* **Zuordnung** über die GPS-Wochenzeit (`GpsFix.itow_ms` = NAV-PVT iTOW = `.pos`
+  im GPST-Wochenformat). Q1 → fix_type 6, Q2 → 5, Q3/Q4 → 4; Einzellösungen (Q5)
+  bleiben beim Original. Nachgerechnete Fixe tragen `bezug="ETRS89"` und `ppk_q`.
+* **Ehrliche Unsicherheit:** RTKLIBs σ ist bei schlechtem Empfang viel zu klein
+  (Bag 2026-12-14: Float σ 0,3 m, tatsächlich 3–4 m daneben). `lio_pruefung` richtet
+  alle Epochen robust (Cauchy-Gewichte) an der LiDAR-Bahn aus und setzt je Epoche
+  σ = max(σ RTKLIB, Median des Rests im Fenster ±10 s / 1,1774). Das Luftbild und
+  die Georeferenz gewichten danach.
+* **Im Fenster** (`ui/fenster/sapos.py`): Knopf „Mit SAPOS nachrechnen (PPK)“ im
+  Reiter GPS (frei mit Bag mit `…/ubx`, Karte und RTKLIB), Haken „Nachgerechnete
+  Positionen verwenden“ (`_fixes` ↔ `_fixes_roh`); jede Umschaltung bewertet die
+  Fixe neu (`georef.assess`) und verwirft Georeferenz und Luftbild. Beim Öffnen
+  wendet `_ppk_aus_projekt` ein gespeichertes `ppk/ppk.json` an.
+* **Gemessen am Bag 2026-12-14** (Basis ESSEN, 12,9 km, 15 s): 18 Fixed, 535 Float,
+  489 DGPS; 1019 von 1735 Fixen übernommen; Rest gegen die LiDAR-Bahn im Median
+  3,9 m (vorher 9,7 m). Keine Einstellung (Systeme, Höhen-/Signalmaske, AR-Modus) kam
+  unter 1 m. Ursache ist der Empfang: GPS L1 28 dB-Hz im Median (SAPOS Essen 42–47),
+  9 Satelliten je Epoche, Galileo E5b ohne Phase, BeiDou nur B1I. Die Aufnahme lief
+  1,5 m über dem Startpunkt mit 1,4 m/s (getragen), zuletzt im Gebäude.
 
 ## core/exploration.py
 
@@ -1257,7 +1304,10 @@ Signal `georefReady = pyqtSignal(object)`. Unter den Gründen der Abschnitt **GP
 verbessern (SAPOS NRW)**: Zeile, ob ein SAPOS-Zugang hinterlegt ist
 (`zeige_sapos_zugang`, liest core.sapos), Knopf „SAPOS-Zugangsdaten …“ sendet
 `saposZugangGewuenscht`, das Fenster öffnet den Dialog (`ui/fenster/sapos.py`, wie
-Werkzeuge ▸ SAPOS-Zugang) und frischt die Zeile danach auf. Darunter der Abschnitt
+Werkzeuge ▸ SAPOS-Zugang) und frischt die Zeile danach auf. Im selben Abschnitt
+„Mit SAPOS nachrechnen (PPK)“ (`ppkGewuenscht`, Freigabe über `set_ppk_moeglich`
+mit Grund im Tooltip), Haken „Nachgerechnete Positionen verwenden“
+(`ppkUmgeschaltet`) und der Bericht (`set_ppk`). Darunter der Abschnitt
 **Luftbild**: Knopf
 „Luftbild an den 3 besten Fixen ausrichten“ (frei mit Karte und ≥ 3 Fixen) sendet
 `luftbildGewuenscht`; das Hauptfenster rechnet im Arbeiter (`ui/fenster/luftbild.py`,
