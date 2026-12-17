@@ -25,6 +25,9 @@ Ablauf (:func:`berechne`):
    gewichtet) aus den drei Fixen; die übrigen brauchbaren Fixe dienen als
    Kontrolle, eine Lösung über alle Fixe als Vergleich.
 4. :func:`bodenebene` — Ebene durch den Boden der Wolke; dort liegt das Bild.
+   Davor, wo es Gebäude gibt: Feinausrichtung an ALKIS und nDOM (core.karte),
+   übernommen nur, wenn sie eindeutig ist; :func:`als_georef` macht aus der
+   Lage die Georeferenz für den LAS-Export (ETRS89/UTM 32N).
 5. :func:`hole_dop` — Luftbild per WMS, Cache im Projektordner.
 6. :func:`ecken_welt` — die Bildecken im Weltsystem der Karte.
 
@@ -386,6 +389,7 @@ class LuftbildLage:
     gier_alle_grad: float | None       # Vergleich: Lösung über alle Fixe
     versatz_alle_m: float | None       # Abstand beider Lösungen in der Wolkenmitte
     hinweise: list[str] = field(default_factory=list)
+    karte: object | None = None        # core.karte.KartenAusrichtung, falls gesucht
 
     def welt_nach_enu(self, p: np.ndarray) -> np.ndarray:
         p = np.atleast_2d(np.asarray(p, dtype=np.float64))
@@ -397,12 +401,23 @@ class LuftbildLage:
         R = self.T_enu_world[:2, :2]
         return (q - self.T_enu_world[:2, 3]) @ R
 
+    def an_karte(self) -> bool:
+        """Ob die Lage an ALKIS/nDOM ausgerichtet ist (nicht nur am GPS)."""
+        return self.karte is not None and bool(getattr(self.karte, "gilt", False))
+
     def bericht(self) -> list[str]:
         """Zeilen fürs Protokoll (deutsch)."""
-        z = [f"Luftbild-Ausrichtung aus {len(self.fixe)} von {self.n_kandidaten} "
-             f"brauchbaren GPS-Fixen: Gier {self.gier_grad:.2f}° "
-             f"(erwartet ±{self.sigma_gier_grad:.2f}°), Lage über der Wolke "
-             f"erwartet ±{self.sigma_lage_m:.2f} m; Bezug der drei: {self.bezug}."]
+        if self.an_karte():
+            z = [f"Luftbild-Ausrichtung an der Karte (ALKIS, nDOM): Gier "
+                 f"{self.gier_grad:.2f}°. Startwert aus {len(self.fixe)} von "
+                 f"{self.n_kandidaten} GPS-Fixen (allein ±{self.sigma_gier_grad:.2f}°, "
+                 f"±{self.sigma_lage_m:.2f} m); Bezug der drei: {self.bezug}. Rest unten: "
+                 "Abstand der Fixe zur Kartenlage."]
+        else:
+            z = [f"Luftbild-Ausrichtung aus {len(self.fixe)} von {self.n_kandidaten} "
+                 f"brauchbaren GPS-Fixen: Gier {self.gier_grad:.2f}° "
+                 f"(erwartet ±{self.sigma_gier_grad:.2f}°), Lage über der Wolke "
+                 f"erwartet ±{self.sigma_lage_m:.2f} m; Bezug der drei: {self.bezug}."]
         for i, f in enumerate(self.fixe, 1):
             z.append(f"  Fix {i}: {f.t_flug_s:.1f} s nach Start, {f.art}, σ {f.sigma_m:.2f} m, "
                      f"{f.tempo_ms:.1f} m/s, Rest {f.rest_m:.2f} m")
@@ -415,6 +430,8 @@ class LuftbildLage:
                      f"{self.gier_alle_grad:.2f}°, Versatz in der Wolkenmitte "
                      f"{self.versatz_alle_m:.2f} m.")
         z.extend(f"  Hinweis: {h}" for h in self.hinweise)
+        if self.karte is not None:
+            z.extend("  " + zeile for zeile in self.karte.bericht())
         return z
 
 
@@ -435,7 +452,7 @@ def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str | None = N
 
     w3 = 1.0 / k.sigma_eff[drei] ** 2
     gier, t = starr_2d(k.lio[drei, :2], k.enu[drei, :2], w3)
-    dz = float(np.average(k.enu[drei, 2] - k.lio[drei, 2], weights=w3))
+    dz = float(np.median(k.enu[:, 2] - k.lio[:, 2]))    # Höhe: alle Fixe, robust
     T = _matrix(gier, t, dz)
 
     def rest(pos):
@@ -486,6 +503,34 @@ def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str | None = N
                         kontrolle_median_m=kontrolle, kontrolle_sigma_m=kontrolle_sigma,
                         gier_alle_grad=gier_alle, versatz_alle_m=versatz_alle,
                         hinweise=hinweise)
+
+
+def nachpruefen(lage: LuftbildLage, rec, fixes: Sequence, bezug: str | None = None) -> None:
+    """Rest der drei Fixe und Kontrolle neu gegen die (geänderte) Lage rechnen."""
+    k = kandidaten(rec, fixes, bezug)
+    enu = k.enu
+    if tuple(k.origin_llh) != tuple(lage.origin_llh):
+        llh = georef.enu_to_llh(k.enu, k.origin_llh)
+        enu = georef.llh_to_enu(llh[:, 0], llh[:, 1], llh[:, 2], lage.origin_llh)
+    rest = np.linalg.norm((lage.welt_nach_enu(k.lio) - enu)[:, :2], axis=1)
+    pos = {int(i): j for j, i in enumerate(k.index)}
+    eigen = np.zeros(len(rest), dtype=bool)
+    for f in lage.fixe:
+        if f.index in pos:
+            f.rest_m = float(rest[pos[f.index]])
+            eigen[pos[f.index]] = True
+    if (~eigen).any():
+        lage.kontrolle_median_m = float(np.median(rest[~eigen]))
+
+
+def als_georef(lage: LuftbildLage) -> georef.GeorefResult:
+    """Georeferenz aus der Luftbild-Lage (ETRS89/UTM 32N), z. B. für den LAS-Export."""
+    utm = enu_nach_utm(np.zeros((1, 3)), lage.origin_llh)[0]
+    return georef.GeorefResult(T_enu_world=lage.T_enu_world.copy(),
+                               origin_llh=tuple(lage.origin_llh), utm_epsg=EPSG_BILD,
+                               rms_m=float(lage.kontrolle_median_m or 0.0),
+                               n_used=int(lage.n_kandidaten),
+                               utm_offset=(float(utm[0]), float(utm[1])))
 
 
 # ------------------------------------------------------------ Boden
@@ -653,6 +698,37 @@ class Luftbild:
         return z
 
 
+def _an_karte(lage: LuftbildLage, rec, fixes, welt, cache_dir, bezug, progress_cb,
+             cancel) -> None:
+    """Feinausrichtung an ALKIS/nDOM; ändert ``lage`` nur, wenn sie eindeutig ist."""
+    from core import karte as karte_mod   # karte braucht die Koordinaten dieses Moduls
+
+    melde(progress_cb, 0.2, "An den Karten ausrichten (ALKIS, nDOM) …")
+    try:
+        enu = lage.welt_nach_enu(_wolke_probe(welt, 1_500_000, seed=4))
+        bahn = lage.welt_nach_enu(rec.path_positions())
+        eb = bodenebene(enu)
+        boden = float(np.median(_boden_z(eb, bahn[:, :2])))
+        erg = karte_mod.ausrichten(
+            enu, bahn, boden, lage.origin_llh, cache_dir, cancel=cancel,
+            progress_cb=lambda f, m: melde(progress_cb, 0.2 + 0.5 * f, m))
+    except Exception as exc:  # noqa: BLE001 — Karten sind eine Zugabe
+        if isinstance(exc, RuntimeError) and str(exc) == "Abgebrochen":
+            raise
+        lage.hinweise.append(f"Kartenausrichtung übersprungen: {exc}")
+        return
+    erg.pruefe(lage.sigma_gier_grad)
+    lage.karte = erg
+    if erg.gilt:
+        lage.T_enu_world = erg.matrix() @ lage.T_enu_world
+        lage.gier_grad += erg.dpsi_deg
+        nachpruefen(lage, rec, fixes, bezug)
+        # was nur für die GPS-Lage galt
+        lage.hinweise = [h for h in lage.hinweise
+                         if not h.startswith(("keiner der drei Fixe", "die Drehung ist",
+                                              "die übrigen Fixe stützen"))]
+
+
 def _wolke_probe(welt: np.ndarray, n: int = 200_000, seed: int = 0) -> np.ndarray:
     welt = np.asarray(welt)
     if len(welt) > n:
@@ -661,11 +737,13 @@ def _wolke_probe(welt: np.ndarray, n: int = 200_000, seed: int = 0) -> np.ndarra
 
 
 def berechne(rec, fixes: Sequence, welt: np.ndarray, cache_dir: str,
-             progress_cb=None, cancel=None, bezug: str | None = None) -> Luftbild:
+             progress_cb=None, cancel=None, bezug: str | None = None,
+             karte: bool = True) -> Luftbild:
     """Luftbild ausrichten, holen und ins Weltsystem legen (s. Modulkopf).
 
     ``welt``: Punkte der Karte (N,3, LIO-Welt), ``cache_dir``: Ordner für
-    Luftbild und Ausrichtung im Projekt.
+    Luftbild, Karten und Ausrichtung im Projekt. ``karte=False`` lässt die
+    Feinausrichtung an ALKIS/nDOM aus (Selbsttest ohne Netz).
     """
     if not fixes:
         raise RuntimeError("Keine GPS-Fixe im Bag — kein Luftbild möglich.")
@@ -679,13 +757,16 @@ def berechne(rec, fixes: Sequence, welt: np.ndarray, cache_dir: str,
         raise RuntimeError(f"Luftbilder gibt es nur für Nordrhein-Westfalen (Geobasis "
                            f"NRW); der Flug liegt bei {lat:.4f}° N, {lon:.4f}° O.")
     pruefe_abbruch(cancel)
-    melde(progress_cb, 0.3, "Boden der Wolke bestimmen …")
+    if karte:
+        _an_karte(lage, rec, fixes, welt, cache_dir, bezug, progress_cb, cancel)
+    pruefe_abbruch(cancel)
+    melde(progress_cb, 0.72, "Boden der Wolke bestimmen …")
     ebene = bodenebene(probe)
     pruefe_abbruch(cancel)
     bbox, res = bild_bereich(lage, probe[:, :2])
     w = int(round((bbox[2] - bbox[0]) / res))
     h = int(round((bbox[3] - bbox[1]) / res))
-    melde(progress_cb, 0.45, f"Luftbild laden ({w}×{h} px, {res:.2f} m/px) …")
+    melde(progress_cb, 0.75, f"Luftbild laden ({w}×{h} px, {res:.2f} m/px) …")
     bild, datei = hole_dop(bbox, res, cache_dir, cancel)
     melde(progress_cb, 0.9, "Luftbild in die Karte legen …")
     ecken = ecken_welt(bbox, lage, ebene)
@@ -701,6 +782,11 @@ def berechne(rec, fixes: Sequence, welt: np.ndarray, cache_dir: str,
                  for f in lage.fixe],
         "kontrolle_median_m": lage.kontrolle_median_m,
         "gier_alle_grad": lage.gier_alle_grad, "versatz_alle_m": lage.versatz_alle_m,
+        "karte": None if lage.karte is None else {
+            "dpsi_grad": lage.karte.dpsi_deg, "t_en": [float(v) for v in lage.karte.t_en],
+            "pivot": [float(v) for v in lage.karte.pivot], "score": lage.karte.score,
+            "anteil_wand": lage.karte.anteil_wand, "gilt": lage.karte.gilt,
+            "grund": lage.karte.grund},
         "boden": ebene, "bbox_utm": list(bbox), "aufloesung_m": res,
         "bild": os.path.basename(datei), "ecken_welt": ecken.tolist()})
     melde(progress_cb, 1.0, "Luftbild ausgerichtet")
@@ -905,7 +991,7 @@ if __name__ == "__main__":
         kunst[: h_ // 2] = (0, 0, 255)                 # Norden rot (BGR)
         name = f"dop_{bb[0]:.0f}_{bb[1]:.0f}_{bb[2]:.0f}_{bb[3]:.0f}_{rr:.2f}.jpg"
         cv2.imwrite(os.path.join(cache, name), kunst)
-        erg = berechne(rec, fixes, welt, cache)
+        erg = berechne(rec, fixes, welt, cache, karte=False)
         for z in erg.bericht():
             log(z)
         assert erg.bild.shape == (h_, w_, 3) and erg.datei.endswith(name)
@@ -919,7 +1005,7 @@ if __name__ == "__main__":
     origin_w = (48.137, 11.575, 560.0)                 # München
     fern = [fix_bei(t, 0.02, 6, 0.01) for t in t0 + np.arange(1.0, 300.0, 10.0)]
     try:
-        berechne(rec, fern, pos, os.path.join(EVID, "nie"))
+        berechne(rec, fern, pos, os.path.join(EVID, "nie"), karte=False)
         raise AssertionError("München darf kein NRW-Luftbild laden")
     except RuntimeError as exc:
         assert "Nordrhein-Westfalen" in str(exc), exc

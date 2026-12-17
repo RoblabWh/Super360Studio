@@ -388,9 +388,17 @@ class GpsPanel(QWidget):
             self._lbl_luftbild.setText("")
             return
         lage = ergebnis.lage
-        zeilen = [f"<b>Gier {lage.gier_grad:.2f}°</b> (erwartet ±{lage.sigma_gier_grad:.2f}°), "
-                  f"Lage über der Wolke erwartet ±{lage.sigma_lage_m:.2f} m — aus "
-                  f"{lage.n_kandidaten} brauchbaren Fixen gewählt (Bezug {lage.bezug}):"]
+        karte = getattr(lage, "karte", None)
+        if lage.an_karte():
+            zeilen = [f"<b>Gier {lage.gier_grad:.2f}°, an der Karte ausgerichtet</b> "
+                      f"(ALKIS-Gebäude, nDOM): {karte.dpsi_deg:+.2f}° und "
+                      f"{float((karte.t_en ** 2).sum()) ** 0.5:.2f} m gegenüber dem GPS. "
+                      f"Startwert aus {lage.n_kandidaten} brauchbaren Fixen (Bezug "
+                      f"{lage.bezug}), Rest = Abstand zur Kartenlage:"]
+        else:
+            zeilen = [f"<b>Gier {lage.gier_grad:.2f}°</b> (erwartet ±{lage.sigma_gier_grad:.2f}°), "
+                      f"Lage über der Wolke erwartet ±{lage.sigma_lage_m:.2f} m — aus "
+                      f"{lage.n_kandidaten} brauchbaren Fixen gewählt (Bezug {lage.bezug}):"]
         for i, f in enumerate(lage.fixe, 1):
             zeilen.append(f"&nbsp;&nbsp;GPS {i}: {f.t_flug_s:.1f} s nach Start, {f.art}, "
                           f"σ {f.sigma_m:.2f} m, Rest {f.rest_m:.2f} m")
@@ -400,6 +408,9 @@ class GpsPanel(QWidget):
         if lage.gier_alle_grad is not None:
             zeilen.append(f"Über alle Fixe wäre die Gier {lage.gier_alle_grad:.2f}°, "
                           f"die Mitte {lage.versatz_alle_m:.2f} m versetzt.")
+        if karte is not None and not lage.an_karte():
+            zeilen.append(f"<span style='color:#fdd835'>Kartenausrichtung nicht übernommen: "
+                          f"{karte.grund}.</span>")
         for h in lage.hinweise:
             zeilen.append(f"<span style='color:#fdd835'>Hinweis: {h}</span>")
         h, w = ergebnis.bild.shape[:2]

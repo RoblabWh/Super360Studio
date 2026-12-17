@@ -31,6 +31,7 @@ Super360Studio/
     ebenen.py            # Farbebenen-Dateien: lesen, schreiben, Temperatur, prüfen
     georef.py            # GPS-Qualitätsprüfung + Ausrichtung LIO-Trajektorie ↔ ENU, Export
     luftbild.py          # Luftbild (Geobasis NRW) an den 3 besten GPS-Fixen unter die Karte legen
+    karte.py             # Wolke an ALKIS-Gebäuden und nDOM ausrichten (Feinlage des Luftbilds)
     sapos.py             # SAPOS NRW: Zugangsdaten, Referenzstationen, RINEX aus dem Archiv
     ppk.py               # F9P-Rohdaten mit RTKLIB gegen SAPOS nachrechnen, an der LiDAR-Bahn prüfen
     merge.py             # zwei Aufzeichnungen ausrichten (Lotausgleich, FGR+ICP) und zusammenschreiben
@@ -199,7 +200,8 @@ cache/<bag_dir_name>-<md5(abspath)[:8]>/
   colors_fusion_splat/  # Onboard + Mäander aus einem gemeinsamen Splat, Farbe im Mäander
   splat/<ebene>/        # Splat-Datensatz + Ergebnis (s. core/splat.py), abgeleitet
   luftbild/             # dop_<e0>_<n0>_<e1>_<n1>_<m/px>.jpg (+ .json: Dienst, Ausschnitt,
-                        # Abrufzeit) und ausrichtung.json der letzten Ausrichtung
+                        # Abrufzeit), alkis_*.gml und ndom_*.tif (core/karte.py) und
+                        # ausrichtung.json der letzten Ausrichtung
                         # (s. core/luftbild.py); das Bild wird je Ausschnitt einmal geladen
   ppk/                  # rover.ubx/.obs/.nav, ppk.conf, ppk.pos und ppk.json (Ergebnis je
                         # Epoche, s. core/ppk.py); wird beim Öffnen wieder angewandt
@@ -1060,6 +1062,18 @@ bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox,
   Karte ist lotrecht (s. Kippkorrektur). Die übrigen brauchbaren Fixe sind die
   Kontrolle (Median der Restabweichung), eine Lösung über alle Fixe der Vergleich.
   Hinweise, wenn keiner der drei RTK ist oder die Drehung unsicherer als 5° ist.
+* **Feinausrichtung an der Karte** (`_an_karte`, core/karte.py) nach der GPS-Lage:
+  übernommen nur, wenn `KartenAusrichtung.pruefe` sie für eindeutig hält; dann
+  `T_enu_world ← M · T_enu_world`, `nachpruefen` rechnet Rest und Kontrolle der
+  Fixe neu (= Abstand der Fixe zur Kartenlage), GPS-Hinweise fallen weg. Fehlt
+  Netz oder Kartendienst, bleibt die GPS-Lage mit Hinweis. `berechne(karte=False)`
+  lässt sie aus (Selbsttest).
+* **Georeferenz:** `als_georef(lage)` macht aus der Lage ein `georef.GeorefResult`
+  in ETRS89/UTM 32N (EPSG:25832); das Fenster setzt es nach jedem Luftbild für den
+  LAS-Export. z: Median über alle brauchbaren Fixe (ENU-z minus LIO-z), nicht nur
+  die drei. pyproj rechnet WGS84 ↔ ETRS89 ohne Verschiebung („ETRS89 to WGS 84
+  (1)“), `export_las` schreibt die ETRS89-Lage also unverändert; geprüft: LAS gegen
+  Luftbild-Lage 0,5 mm.
 * **Höhe:** nicht aus dem GPS. Das Bild liegt auf einer Ebene durch den Boden der
   Wolke (je 2-m-Zelle das 5-%-Quantil der Höhe, Zellen weit über der Ebene
   schrittweise verworfen), 0,3 m darunter, damit Bodenpunkte sichtbar bleiben.
@@ -1076,6 +1090,32 @@ bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox,
 * Gemessen am Bag 2026-12-14 (F9P ohne RTK-Lösung, σ ≥ 2,3 m): 1113 brauchbare
   Fixe, Gier erwartet ±2,4°, die übrigen Fixe weichen im Median 12 m ab; Gebäude
   der Wolke liegen 4–8 m neben denen im Luftbild, die Drehung passt.
+
+## core/karte.py
+
+Feinlage der Wolke an amtlichen Karten (Geobasis NRW, dl-de/zero-2.0), Qt-frei; aus
+der Auswertung vom 2026-12-09 (ausrichtung_karte.py, geodaten.py) übernommen und auf
+ETRS89-ENU umgestellt.
+```python
+ausrichten(wolke_enu, bahn_enu, boden, origin_llh, cache_dir, progress_cb, cancel)
+    -> KartenAusrichtung       # lädt nDOM (WCS) und ALKIS (WFS), ruft suche
+suche(wolke_enu, pivot, boden, e0, n1, n, ndom_g, ringe_enu, ...)   # ohne Netz
+KartenAusrichtung: dpsi_deg, t_en, pivot, score, anteil_wand/frei/boden, n_waende,
+    winkel_kurve, unbestimmt_m, gilt, grund; matrix() (4×4 auf ENU), pruefe(sigma_gier)
+```
+* **Bewertung** je Gierwinkel (2°, dann 0,25° um den besten) und Verschiebung bis
+  ±25 m (FFT-Korrelation, Raster 0,25 m, ±70 m um die Bahnmitte): Wandpunkte
+  (RANSAC-Ebenen, senkrecht, > 4 m lang, > 2 m hoch) nahe ALKIS-Kanten (Gauß 0,4 m)
+  minus Punkte über nDOM + 1,5 m minus Bodenpunkte in Gebäuden. Höhe unverändert.
+* **Übernommen** (`pruefe`) nur mit Score ≥ 0,15, Wandanteil ≥ 0,3, Drehung innerhalb
+  3σ der GPS-Drehung (mindestens ±3°), ohne einen anderen Winkel in diesem Fenster
+  (> 4° daneben) mit weniger als 0,1 Abstand im Score, und längs der Hauptwand auf
+  ≤ 2 m bestimmt (Bereich innerhalb 2 % der Spitze).
+* **Gemessen:** Bag 2026-12-14 (PPK-Lage als Start): +1,25°, 3,26 m (Ost +1,75,
+  Nord +2,75), Score 0,45 gegen −0,06 für den nächsten Winkel, längs der Hauptwand
+  auf 0,25 m bestimmt, 60 s für den ganzen Luftbild-Schritt; in der Draufsicht liegen
+  die Wände danach auf den Dachkanten (vorher 2–3 m daneben). Bag 2026-12-09 (GPS-
+  Drehung ±198°): nicht übernommen, zweiter Winkel 0,49 gegen 0,54.
 
 ## core/sapos.py
 

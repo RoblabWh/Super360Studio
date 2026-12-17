@@ -1,11 +1,12 @@
 """Luftbild unter der Karte (Mixin des Hauptfensters).
 
 Der Knopf im Reiter GPS stößt es an; core/luftbild.py wählt die drei besten
-GPS-Fixe, richtet aus, lädt das Luftbild in den Projektordner ``luftbild/``
-und rechnet seine Ecken im Weltsystem. Gezeigt wird es in der 3D-Ansicht,
-der Bericht steht im Reiter GPS und im Protokoll.
+GPS-Fixe, richtet aus, verfeinert an ALKIS und nDOM (core/karte.py), lädt das
+Luftbild in den Projektordner ``luftbild/`` und rechnet seine Ecken im
+Weltsystem. Gezeigt wird es in der 3D-Ansicht, der Bericht steht im Reiter GPS
+und im Protokoll. Die Lage wird zugleich die Georeferenz des LAS-Exports.
 
-Schreibt am Hauptfenster: nichts (das Luftbild halten 3D-Ansicht und Reiter GPS).
+Schreibt am Hauptfenster: _georef (über _georef_setzen).
 """
 from __future__ import annotations
 
@@ -41,6 +42,12 @@ class LuftbildMixin:
         self._gps_panel.set_luftbild(erg)
         for zeile in erg.bericht():
             self._log(zeile)
+        # Gilt auch für den LAS-Export (ETRS89/UTM 32N)
+        self._georef_setzen(luftbild_mod.als_georef(erg.lage))
+        quelle = ("an der Karte ausgerichtet" if erg.lage.an_karte()
+                  else "aus den GPS-Fixen")
+        self._log(f"Georeferenz für den LAS-Export aus der Luftbild-Lage ({quelle}), "
+                  f"EPSG:{luftbild_mod.EPSG_BILD}.")
         self._tabs.setCurrentIndex(0)      # 3D-Karte
 
     def _on_luftbild_verworfen(self) -> None:

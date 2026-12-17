@@ -1015,6 +1015,21 @@ gewinnen damit von selbst. Die drei stehen orange als „GPS 1–3“ in der Ans
 Gedreht wird nur um die Hochachse, die Höhe kommt nicht aus dem GPS: das Bild
 liegt auf einer Ebene durch den Boden der Wolke.
 
+**Feinausrichtung an der Karte:** Danach legt die App die Wolke an die amtlichen
+Gebäudeumrisse (ALKIS) und das Oberflächenmodell (nDOM) von Geobasis NRW: Wände
+sollen auf Gebäudekanten liegen, nichts höher schweben, als dort etwas steht, und
+kein Bodenpunkt in einem Gebäude. Gesucht wird ±25 m um die GPS-Lage über alle
+Gierwinkel; das dauert etwa eine Minute. Übernommen wird das Ergebnis nur, wenn es
+eindeutig ist (genug Wände, kein ähnlich guter anderer Winkel, längs der Wände
+bestimmt); sonst bleibt die GPS-Lage, und der Reiter GPS sagt warum. Am Bag vom
+2026-12-14 rückte das die Wolke um 3,3 m und 1,25° — die Wände liegen danach auf
+den Dachkanten des Luftbilds, vorher 2–3 m daneben. Über freiem Feld ohne Gebäude
+gibt es nichts, woran sie sich halten könnte.
+
+**LAS-Export:** Nach dem Luftbild schreibt **LAS speichern** in ETRS89/UTM 32N
+(EPSG:25832) mit genau dieser Lage. „Georeferenzierung ausführen“ im Reiter GPS
+überschreibt sie wieder mit der Lösung über alle GPS-Fixe (UTM WGS84).
+
 Der Reiter GPS nennt danach Gier, erwartete Genauigkeit, die drei Fixe mit ihrer
 Restabweichung, wie weit die übrigen Fixe abweichen (Kontrolle) und was eine
 Lösung über alle Fixe ergäbe. Liegt keiner der drei als RTK-Fix vor, steht ein
