@@ -112,6 +112,7 @@ class GpsFix:
     eph_cm: int | None = None
     epv_cm: int | None = None
     satellites: int | None = None  # None wenn GPSRAW fehlt
+    itow_ms: int | None = None     # GPS-Wochenzeit der NAV-PVT (nur u-blox), fuer PPK
 
 
 @dataclass
@@ -215,6 +216,7 @@ def _pvt_in_fix(fix: "GpsFix", pvt: dict) -> None:
     fix.eph_cm = int(min(round(pvt["h_acc_m"] * 100.0), 65534))
     fix.epv_cm = int(min(round(pvt["v_acc_m"] * 100.0), 65534))
     fix.satellites = int(pvt["num_sv"])
+    fix.itow_ms = int(pvt["itow_ms"])
 
 
 class BagReader:
@@ -515,16 +517,15 @@ class BagReader:
 
     # ------------------------------------------------------------------- gps
 
-    def read_nav_pvt(self) -> list[dict]:
-        """NAV-PVT-Meldungen aus dem UBX-Strom (leer ohne gps_ubx_topic).
+    def read_ubx(self) -> tuple[bytes, np.ndarray, np.ndarray]:
+        """Roher UBX-Strom: (Bytes, kumulierte Nachrichtenenden, Bag-Zeiten [s]).
 
-        Je Meldung: t (Bag-Zeit des Abschlusses, s), itow_ms, fix_type (u-blox),
-        fix_ok, diff, carr (0 keine, 1 Float, 2 Fixed), num_sv, lat, lon (Grad),
-        h_m (ellipsoidisch), h_acc_m, v_acc_m.
+        Leer ohne gps_ubx_topic. Die Bytes sind, was der Empfaenger schickte
+        (u. a. RXM-RAWX/SFRBX fuer PPK), in Reihenfolge der Bag-Zeit.
         """
         info = self.info()
         if info.gps_ubx_topic is None:
-            return []
+            return b"", np.zeros(0, np.int64), np.zeros(0)
         conns = [c for c in self._reader.connections if c.topic == info.gps_ubx_topic]
         teile: list[bytes] = []
         enden: list[int] = []
@@ -537,7 +538,17 @@ class BagReader:
             n += len(b)
             enden.append(n)
             zeiten.append(timestamp * 1e-9)
-        return parse_nav_pvt(b"".join(teile), np.asarray(enden), np.asarray(zeiten))
+        return b"".join(teile), np.asarray(enden, np.int64), np.asarray(zeiten)
+
+    def read_nav_pvt(self) -> list[dict]:
+        """NAV-PVT-Meldungen aus dem UBX-Strom (leer ohne gps_ubx_topic).
+
+        Je Meldung: t (Bag-Zeit des Abschlusses, s), itow_ms, fix_type (u-blox),
+        fix_ok, diff, carr (0 keine, 1 Float, 2 Fixed), num_sv, lat, lon (Grad),
+        h_m (ellipsoidisch), h_acc_m, v_acc_m.
+        """
+        daten, enden, zeiten = self.read_ubx()
+        return parse_nav_pvt(daten, enden, zeiten) if daten else []
 
     def read_gps(self) -> list[GpsFix]:
         """Alle NavSatFix-Fixe, je mit zeitlich naechstem GPSRAW gemerged.
@@ -701,6 +712,9 @@ class ThreadLocalBag:
     def read_nav_pvt(self):
         return self._bag().read_nav_pvt()
 
+    def read_ubx(self):
+        return self._bag().read_ubx()
+
 
 if __name__ == "__main__":
     import os
@@ -848,6 +862,7 @@ if __name__ == "__main__":
                     cov_east_m=1.0, cov_north_m=1.0, cov_up_m=1.0, cov_type=2)
         _pvt_in_fix(fx, p)
         arten.append((fx.fix_type, fx.eph_cm, fx.satellites))
+        assert fx.itow_ms == p["itow_ms"]
     assert arten == [(6, 1, 24), (5, 12, 22), (4, 90, 12), (3, 230, 11), (1, 5000, 4)], arten
     assert abs(pvts[0]["lat"] - 51.57) < 1e-7 and abs(pvts[0]["h_acc_m"] - 0.014) < 1e-9
     print("UBX NAV-PVT: 5 Meldungen ueber 6 Nachrichten, Fix-Arten RTK Fixed/Float, "

@@ -31,8 +31,10 @@ Ablauf (:func:`berechne`):
 Bezugssysteme: Das Luftbild steht in ETRS89/UTM 32N (EPSG:25832). GPS ohne
 Korrekturdaten liefert Koordinaten im aktuellen ITRF (WGS84), das sich von
 ETRS89 mit der Eurasischen Platte wegbewegt (2026 rund 0,9 m nach Südwest).
-``GPS_BEZUG`` sagt, in welchem System die Fixe stehen; RTK über SAPOS liefert
-schon ETRS89, dann ist ``GPS_BEZUG = "ETRS89"`` zu setzen.
+Mit Korrekturdaten von SAPOS (DGPS, RTK Float/Fixed, nachträglich per PPK)
+steht ein Fix dagegen schon in ETRS89. :func:`fix_bezug` entscheidet das je
+Fix: ``GPS_BEZUG`` ohne, ``KORREKTUR_BEZUG`` mit Korrekturen; ein Fix mit
+eigenem Attribut ``bezug`` (PPK) bringt seinen Bezug selbst mit.
 """
 from __future__ import annotations
 
@@ -59,9 +61,11 @@ WMS_DOP = "https://www.wms.nrw.de/geobasis/wms_nw_dop"
 WMS_EBENE = "nw_dop_rgb"
 QUELLE = "Luftbild: Geobasis NRW (DOP), dl-de/zero-2.0"
 EPSG_BILD = 25832
-#: Bezugssystem der GPS-Fixe: "ITRF2014" (GPS ohne Korrekturen, eigene
-#: RTK-Basis aus Mittelung) oder "ETRS89" (RTK über SAPOS)
+#: Bezugssystem der Fixe ohne Korrekturdaten (fix_type ≤ 3)
 GPS_BEZUG = "ITRF2014"
+#: Bezugssystem der Fixe mit Korrekturdaten (fix_type 4–6): SAPOS liefert ETRS89.
+#: Mit einer eigenen RTK-Basis, deren Lage aus GPS gemittelt ist, wäre es ITRF.
+KORREKTUR_BEZUG = "ETRS89"
 
 _MAX_SIGMA_M = 10.0          # unsicherere Fixe kommen nicht in Frage
 _ZEITVERSATZ_S = 0.1         # angenommener Versatz GPS- zu LIO-Zeitstempeln
@@ -106,19 +110,35 @@ def epoche(stamp: float) -> float:
     return d.year + (d - j0).total_seconds() / (j1 - j0).total_seconds()
 
 
-def nach_etrs89(lat, lon, h, stamp, bezug: str = GPS_BEZUG) -> np.ndarray:
-    """GPS-Koordinaten -> ETRS89 (N,3) [lat, lon, h]; ``stamp`` je Punkt oder einer."""
+def nach_etrs89(lat, lon, h, stamp, bezug="ITRF2014") -> np.ndarray:
+    """GPS-Koordinaten -> ETRS89 (N,3) [lat, lon, h].
+
+    ``stamp`` und ``bezug`` ("ITRF2014" oder "ETRS89") je Punkt oder einer für alle.
+    """
     lat = np.atleast_1d(np.asarray(lat, dtype=np.float64))
     lon = np.atleast_1d(np.asarray(lon, dtype=np.float64))
     h = np.atleast_1d(np.asarray(h, dtype=np.float64))
-    if bezug == "ETRS89":
-        return np.column_stack([lat, lon, h])
-    if bezug != "ITRF2014":
-        raise ValueError(f"unbekannter GPS-Bezug: {bezug}")
-    ep = np.broadcast_to(np.asarray([epoche(t) for t in np.atleast_1d(stamp)]),
-                         lat.shape).astype(np.float64)
-    lo, la, hh, _ = _itrf_etrs().transform(lon, lat, h, ep)
-    return np.column_stack([la, lo, hh])
+    bz = np.broadcast_to(np.asarray(bezug, dtype=object), lat.shape)
+    unbekannt = set(bz) - {"ITRF2014", "ETRS89"}
+    if unbekannt:
+        raise ValueError(f"unbekannter GPS-Bezug: {sorted(unbekannt)}")
+    out = np.column_stack([lat, lon, h])
+    itrf = bz == "ITRF2014"
+    if itrf.any():
+        ep = np.broadcast_to(np.asarray([epoche(t) for t in np.atleast_1d(stamp)]),
+                             lat.shape).astype(np.float64)
+        lo, la, hh, _ = _itrf_etrs().transform(lon[itrf], lat[itrf], h[itrf], ep[itrf])
+        out[itrf] = np.column_stack([la, lo, hh])
+    return out
+
+
+def fix_bezug(fix) -> str:
+    """Bezugssystem eines Fixes: eigenes Attribut ``bezug``, sonst nach fix_type."""
+    eigen = getattr(fix, "bezug", None)
+    if eigen:
+        return str(eigen)
+    ft = getattr(fix, "fix_type", None)
+    return KORREKTUR_BEZUG if ft is not None and 4 <= int(ft) <= 6 else GPS_BEZUG
 
 
 def utm_nach_enu(e, n, origin_llh) -> np.ndarray:
@@ -175,11 +195,15 @@ class Kandidaten:
     enu: np.ndarray         # (K,3) ENU (ETRS89) um origin_llh
     lio: np.ndarray         # (K,3) LIO-Weltposition zur Fixzeit
     origin_llh: tuple       # ETRS89
+    bezug: list = field(default_factory=list)   # Bezug je Kandidat
 
 
-def kandidaten(rec, fixes: Sequence, bezug: str = GPS_BEZUG) -> Kandidaten:
-    """Brauchbare Fixe mit LIO-Pose zur selben Zeit (s. Modulkopf)."""
-    idx, sig, tempo, lio, llh, st = [], [], [], [], [], []
+def kandidaten(rec, fixes: Sequence, bezug: str | None = None) -> Kandidaten:
+    """Brauchbare Fixe mit LIO-Pose zur selben Zeit (s. Modulkopf).
+
+    ``bezug`` None: je Fix nach :func:`fix_bezug`, sonst für alle derselbe.
+    """
+    idx, sig, tempo, lio, llh, st, bz = [], [], [], [], [], [], []
     for i, f in enumerate(fixes):
         if getattr(f, "status", -1) < 0 or (float(f.lat) == 0.0 and float(f.lon) == 0.0):
             continue
@@ -205,6 +229,7 @@ def kandidaten(rec, fixes: Sequence, bezug: str = GPS_BEZUG) -> Kandidaten:
         lio.append(p)
         llh.append((float(f.lat), float(f.lon), float(f.alt)))
         st.append(float(f.stamp))
+        bz.append(bezug or fix_bezug(f))
     if len(idx) < 3:
         raise RuntimeError(
             f"Zu wenige brauchbare GPS-Fixe für das Luftbild: {len(idx)}, benötigt 3 "
@@ -213,7 +238,7 @@ def kandidaten(rec, fixes: Sequence, bezug: str = GPS_BEZUG) -> Kandidaten:
     st = np.asarray(st)
     # Datum je Fix zu seiner Epoche (die Umrechnung ändert sich über einen Flug
     # um Mikrometer, aber so stimmt es auch für zusammengeführte Flüge)
-    etrs = nach_etrs89(llh[:, 0], llh[:, 1], llh[:, 2], st, bezug)
+    etrs = nach_etrs89(llh[:, 0], llh[:, 1], llh[:, 2], st, np.asarray(bz, dtype=object))
     sig = np.asarray(sig)
     tempo = np.asarray(tempo)
     beste = int(np.argmin(sig))
@@ -221,7 +246,8 @@ def kandidaten(rec, fixes: Sequence, bezug: str = GPS_BEZUG) -> Kandidaten:
     enu = georef.llh_to_enu(etrs[:, 0], etrs[:, 1], etrs[:, 2], origin)
     return Kandidaten(index=np.asarray(idx), stamp=st, sigma=sig,
                       sigma_eff=np.sqrt(sig ** 2 + (tempo * _ZEITVERSATZ_S) ** 2),
-                      tempo=tempo, enu=enu, lio=np.asarray(lio), origin_llh=origin)
+                      tempo=tempo, enu=enu, lio=np.asarray(lio), origin_llh=origin,
+                      bezug=bz)
 
 
 def _vorauswahl(k: Kandidaten, n_max: int = _MAX_KANDIDATEN) -> np.ndarray:
@@ -319,7 +345,7 @@ class LuftbildLage:
 
     T_enu_world: np.ndarray            # 4×4
     origin_llh: tuple                  # ETRS89 [lat, lon, h]
-    bezug: str                         # GPS_BEZUG der Fixe
+    bezug: str                         # Bezug der drei Fixe, z. B. "ETRS89" oder gemischt
     fixe: list[GewaehlterFix]
     gier_grad: float                   # Drehung LIO-x -> Ost, gegen den Uhrzeigersinn
     sigma_gier_grad: float             # erwartet
@@ -346,7 +372,7 @@ class LuftbildLage:
         z = [f"Luftbild-Ausrichtung aus {len(self.fixe)} von {self.n_kandidaten} "
              f"brauchbaren GPS-Fixen: Gier {self.gier_grad:.2f}° "
              f"(erwartet ±{self.sigma_gier_grad:.2f}°), Lage über der Wolke "
-             f"erwartet ±{self.sigma_lage_m:.2f} m."]
+             f"erwartet ±{self.sigma_lage_m:.2f} m; Bezug der drei: {self.bezug}."]
         for i, f in enumerate(self.fixe, 1):
             z.append(f"  Fix {i}: {f.t_flug_s:.1f} s nach Start, {f.art}, σ {f.sigma_m:.2f} m, "
                      f"{f.tempo_ms:.1f} m/s, Rest {f.rest_m:.2f} m")
@@ -362,7 +388,7 @@ class LuftbildLage:
         return z
 
 
-def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str = GPS_BEZUG
+def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str | None = None
                ) -> LuftbildLage:
     """Gier + Ost/Nord aus den drei besten Fixen (s. Modulkopf).
 
@@ -418,7 +444,9 @@ def ausrichten(rec, fixes: Sequence, wolke_xy: np.ndarray, bezug: str = GPS_BEZU
     if sigma_gier > 5.0:
         hinweise.append(f"die Drehung ist unsicher (±{sigma_gier:.1f}°): die "
                         "brauchbaren Fixe liegen zu dicht beieinander.")
-    return LuftbildLage(T_enu_world=T, origin_llh=k.origin_llh, bezug=bezug, fixe=fixe,
+    bez3 = sorted({k.bezug[j] for j in drei})
+    return LuftbildLage(T_enu_world=T, origin_llh=k.origin_llh, bezug=" + ".join(bez3),
+                        fixe=fixe,
                         gier_grad=math.degrees(gier), sigma_gier_grad=sigma_gier,
                         sigma_lage_m=sigma_lage, n_kandidaten=len(k.index),
                         kontrolle_median_m=kontrolle, kontrolle_sigma_m=kontrolle_sigma,
@@ -599,7 +627,7 @@ def _wolke_probe(welt: np.ndarray, n: int = 200_000, seed: int = 0) -> np.ndarra
 
 
 def berechne(rec, fixes: Sequence, welt: np.ndarray, cache_dir: str,
-             progress_cb=None, cancel=None, bezug: str = GPS_BEZUG) -> Luftbild:
+             progress_cb=None, cancel=None, bezug: str | None = None) -> Luftbild:
     """Luftbild ausrichten, holen und ins Weltsystem legen (s. Modulkopf).
 
     ``welt``: Punkte der Karte (N,3, LIO-Welt), ``cache_dir``: Ordner für
@@ -700,9 +728,11 @@ if __name__ == "__main__":
         p = rec.interpolate_pose(t)[:3, 3]
         q = wahr_enu(p)[0] + np.r_[rng.normal(0, rausch, 2), 0.0]
         llh_e = georef.enu_to_llh(q, origin_w)[0]           # ETRS89
-        # zurück ins ITRF der Messepoche: so tut das Modul den Weg vorwärts
-        lo, la, hh, _ = _itrf_etrs().transform(llh_e[1], llh_e[0], llh_e[2], epoche(t),
-                                               direction="INVERSE")
+        if ft >= 4:          # mit SAPOS-Korrekturen: der Empfänger liefert ETRS89
+            la, lo, hh = llh_e
+        else:                # ohne: ITRF der Messepoche, das Modul rechnet zurück
+            lo, la, hh, _ = _itrf_etrs().transform(llh_e[1], llh_e[0], llh_e[2],
+                                                   epoche(t), direction="INVERSE")
         return SimpleNamespace(stamp=float(t), lat=float(la), lon=float(lo), alt=float(hh),
                                status=0, service=1, cov_east_m=sigma, cov_north_m=sigma,
                                cov_up_m=2 * sigma, cov_type=2, fix_type=ft,
@@ -739,6 +769,15 @@ if __name__ == "__main__":
     assert max(f.rest_m for f in lage.fixe) < 0.05
     assert lage.kontrolle_median_m is not None and 2.0 < lage.kontrolle_median_m < 6.0
     assert not lage.hinweise, lage.hinweise
+    assert lage.bezug == "ETRS89", lage.bezug
+    # Bezug je Fix zählt: alles als ITRF gerechnet, lägen die RTK-Fixe 0,9 m daneben
+    lage_i = ausrichten(rec, fixes, pos[:, :2], bezug="ITRF2014")
+    llh_i = georef.enu_to_llh(lage_i.welt_nach_enu(probe), lage_i.origin_llh)
+    d_i = georef.llh_to_enu(llh_i[:, 0], llh_i[:, 1], llh_i[:, 2], origin_w) \
+        - georef.llh_to_enu(llh_t[:, 0], llh_t[:, 1], llh_t[:, 2], origin_w)
+    fehler_i = float(np.median(np.linalg.norm(d_i[:, :2], axis=1)))
+    log(f"alle als ITRF gerechnet: Lagefehler {fehler_i:.2f} m (je Fix: {fehler * 100:.1f} cm)")
+    assert 0.8 < fehler_i < 1.0, fehler_i
 
     # ---------- 2: nur GPS, alle Fixe auf engem Raum -> Hinweis auf unsichere Drehung
     log("=== 2: Fixe dicht beieinander ===")
@@ -796,6 +835,12 @@ if __name__ == "__main__":
 
     # ---------- 5: Datum ITRF2014 -> ETRS89 in Gelsenkirchen Ende 2026
     log("=== 5: Datumsübergang ===")
+    assert [fix_bezug(SimpleNamespace(fix_type=ft)) for ft in (None, 1, 3, 4, 5, 6)] \
+        == ["ITRF2014"] * 3 + ["ETRS89"] * 3
+    assert fix_bezug(SimpleNamespace(fix_type=3, bezug="ETRS89")) == "ETRS89"
+    gem = nach_etrs89([51.5738, 51.5738], [7.0275, 7.0275], [96.0, 96.0], t0,
+                      np.array(["ITRF2014", "ETRS89"], dtype=object))
+    assert np.allclose(gem[1], [51.5738, 7.0275, 96.0]) and not np.allclose(gem[0], gem[1])
     a = nach_etrs89(51.5738, 7.0275, 96.0, t0)[0]
     dv = georef.llh_to_enu(np.r_[a[0]], np.r_[a[1]], np.r_[a[2]], (51.5738, 7.0275, 96.0))[0]
     az = math.degrees(math.atan2(dv[0], dv[1])) % 360

@@ -1027,10 +1027,21 @@ liest aus dem UBX-Strom RTK Fixed/Float, Satelliten und die echte Genauigkeit
 (hAcc). Der Reiter GPS zeigt dann unter „eph“ diese Genauigkeit in cm.
 
 Grenzen: nur Nordrhein-Westfalen (anderswo meldet die App das, ohne etwas zu
-laden). Die GPS-Koordinaten gelten als ITRF (GPS ohne Korrekturdaten oder eigene
-RTK-Basis) und werden nach ETRS89 umgerechnet, das System des Luftbilds (2026 rund
-0,9 m). Kommt RTK über SAPOS, liefert der Empfänger schon ETRS89; dann
-`GPS_BEZUG = "ETRS89"` in `core/luftbild.py` setzen.
+laden). Das Luftbild steht in ETRS89. Fixe mit Korrekturdaten (DGPS, RTK
+Float/Fixed) kommen von SAPOS und stehen schon in ETRS89; Fixe ohne Korrekturen
+stehen im ITRF und werden umgerechnet (2026 rund 0,9 m). Das entscheidet die App je
+Fix.
+
+**SAPOS-Zugang:** Im Reiter **GPS** unter „GPS verbessern (SAPOS NRW)“ (Knopf
+„SAPOS-Zugangsdaten …“) oder unter **Werkzeuge → SAPOS-Zugang …** lassen sich
+Nutzerkennung und Passwort von SAPOS NRW hinterlegen (Registrierung kostenlos unter
+registrierung.saposnrw.de) und mit „Anmeldung prüfen“ testen. Sie liegen in
+`~/.config/super360studio/sapos_zugang.json`, nur für dich lesbar, nie im Projekt
+oder in einem Export. Sie sind für das Nachrechnen RTK-genauer Positionen aus den
+Rohdaten des F9P gedacht (PPK). Stand 2026-12-17 vorbereitet: Stationswahl,
+Referenzdaten aus dem offenen SAPOS-Archiv (15 s, mit einigen Tagen Verzögerung)
+und das Entpacken (`core/sapos.py`); das Nachrechnen selbst braucht RTKLIB und ist
+noch nicht eingebaut.
 
 ## Cache
 

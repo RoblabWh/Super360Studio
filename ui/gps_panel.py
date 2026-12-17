@@ -1,5 +1,9 @@
 """GpsPanel: GPS-Qualitätsbericht (Ampel, Kennzahlen, Gründe) + Georeferenzierung.
 
+Abschnitt „GPS verbessern (SAPOS NRW)“: zeigt, ob SAPOS-Zugangsdaten
+hinterlegt sind (core.sapos, app-weit); der Knopf meldet ``saposZugangGewuenscht``,
+das Hauptfenster öffnet den Dialog und ruft danach :meth:`GpsPanel.zeige_sapos_zugang`.
+
 Darunter der Abschnitt Luftbild: der Knopf meldet nur den Wunsch
 (``luftbildGewuenscht``), gerechnet wird im Arbeiter des Hauptfensters
 (core/luftbild.py); das Ergebnis zeigt :meth:`GpsPanel.set_luftbild`. Neue
@@ -17,12 +21,12 @@ from PyQt5.QtWidgets import (
 )
 
 try:
-    from core import georef
+    from core import georef, sapos
 except ImportError:  # direkter Skript-Start (Selbsttest): Paketwurzel nachrüsten
     import os
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from core import georef
+    from core import georef, sapos
 
 _DOT_COLORS = {"rot": "#e53935", "gelb": "#fdd835", "gruen": "#43a047",
                "grau": "#757575"}
@@ -57,6 +61,7 @@ class GpsPanel(QWidget):
     georefReady = pyqtSignal(object)  # GeorefResult
     luftbildGewuenscht = pyqtSignal()
     luftbildVerworfen = pyqtSignal()
+    saposZugangGewuenscht = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -120,6 +125,32 @@ class GpsPanel(QWidget):
         self._reasons.setMinimumHeight(90)
         rb_lay.addWidget(self._reasons)
         root.addWidget(reasons_box, 1)
+
+        # GPS verbessern: SAPOS-Zugangsdaten
+        sp_box = QGroupBox("GPS verbessern (SAPOS NRW)")
+        sp_lay = QVBoxLayout(sp_box)
+        sp_erkl = QLabel(
+            "Mit Referenzdaten des SAPOS NRW lassen sich die GPS-Positionen des F9P "
+            "nachträglich von Metern auf Zentimeter bis Dezimeter verbessern. Dafür "
+            "Nutzerkennung und Passwort von SAPOS NRW hinterlegen (kostenlos, "
+            f"<a href='{sapos.REGISTRIERUNG}'>registrierung.saposnrw.de</a>).")
+        sp_erkl.setWordWrap(True)
+        sp_erkl.setOpenExternalLinks(True)
+        sp_erkl.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        sp_lay.addWidget(sp_erkl)
+        sp_zeile = QHBoxLayout()
+        self._lbl_sapos = QLabel("")
+        self._lbl_sapos.setWordWrap(True)
+        sp_zeile.addWidget(self._lbl_sapos, 1)
+        self._btn_sapos = QPushButton("SAPOS-Zugangsdaten …")
+        self._btn_sapos.setToolTip(
+            "Nutzerkennung und Passwort hinterlegen, prüfen oder löschen — nur für\n"
+            "dich lesbar, nie im Projekt (auch unter Werkzeuge ▸ SAPOS-Zugang).")
+        self._btn_sapos.clicked.connect(self.saposZugangGewuenscht.emit)
+        sp_zeile.addWidget(self._btn_sapos, 0)
+        sp_lay.addLayout(sp_zeile)
+        root.addWidget(sp_box)
+        self.zeige_sapos_zugang()
 
         # Aktion
         self._btn = QPushButton("Georeferenzierung ausführen")
@@ -295,6 +326,18 @@ class GpsPanel(QWidget):
         self._progress_lbl.setText("Georeferenzierung fehlgeschlagen.")
         QMessageBox.critical(self, "Georeferenzierung fehlgeschlagen", message)
 
+    def zeige_sapos_zugang(self) -> None:
+        """Zeile „SAPOS-Zugang: …“ neu aus den hinterlegten Daten."""
+        try:
+            da = sapos.zugang_laden()
+        except RuntimeError as exc:
+            self._lbl_sapos.setText(f"<span style='color:#e53935'>{exc}</span>")
+            return
+        if da:
+            self._lbl_sapos.setText(f"SAPOS-Zugang hinterlegt für „{da[0]}“.")
+        else:
+            self._lbl_sapos.setText("Noch kein SAPOS-Zugang hinterlegt.")
+
     def set_luftbild(self, ergebnis) -> None:
         """Ergebnis von core.luftbild.berechne zeigen (None: leeren)."""
         if ergebnis is None:
@@ -303,7 +346,7 @@ class GpsPanel(QWidget):
         lage = ergebnis.lage
         zeilen = [f"<b>Gier {lage.gier_grad:.2f}°</b> (erwartet ±{lage.sigma_gier_grad:.2f}°), "
                   f"Lage über der Wolke erwartet ±{lage.sigma_lage_m:.2f} m — aus "
-                  f"{lage.n_kandidaten} brauchbaren Fixen gewählt:"]
+                  f"{lage.n_kandidaten} brauchbaren Fixen gewählt (Bezug {lage.bezug}):"]
         for i, f in enumerate(lage.fixe, 1):
             zeilen.append(f"&nbsp;&nbsp;GPS {i}: {f.t_flug_s:.1f} s nach Start, {f.art}, "
                           f"σ {f.sigma_m:.2f} m, Rest {f.rest_m:.2f} m")
@@ -419,6 +462,26 @@ if __name__ == "__main__":
     p2 = os.path.join(EVID, "panel_synthetic_result.png")
     panel.grab().save(p2)
     print("PNG:", p2)
+
+    # --- SAPOS: Zustandszeile folgt der hinterlegten Datei, Knopf meldet den Wunsch
+    import tempfile as _tf
+    with _tf.TemporaryDirectory(dir=EVID) as _tmp:
+        _alt = os.environ.get("SUPER360_SAPOS_ZUGANG")
+        os.environ["SUPER360_SAPOS_ZUGANG"] = os.path.join(_tmp, "zugang.json")
+        panel.zeige_sapos_zugang()
+        assert "Noch kein" in panel._lbl_sapos.text()
+        sapos.zugang_speichern("probe", "x")
+        panel.zeige_sapos_zugang()
+        assert "„probe“" in panel._lbl_sapos.text(), panel._lbl_sapos.text()
+        gerufen = []
+        panel.saposZugangGewuenscht.connect(lambda: gerufen.append(1))
+        panel._btn_sapos.click()
+        assert gerufen == [1]
+        if _alt is None:
+            del os.environ["SUPER360_SAPOS_ZUGANG"]
+        else:
+            os.environ["SUPER360_SAPOS_ZUGANG"] = _alt
+    panel.zeige_sapos_zugang()
 
     # --- Luftbild: Knopf meldet den Wunsch, Ergebnis zeigen, neue Daten verwerfen
     from core import luftbild as luftbild_mod

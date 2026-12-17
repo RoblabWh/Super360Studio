@@ -31,6 +31,7 @@ Super360Studio/
     ebenen.py            # Farbebenen-Dateien: lesen, schreiben, Temperatur, prüfen
     georef.py            # GPS-Qualitätsprüfung + Ausrichtung LIO-Trajektorie ↔ ENU, Export
     luftbild.py          # Luftbild (Geobasis NRW) an den 3 besten GPS-Fixen unter die Karte legen
+    sapos.py             # SAPOS NRW: Zugangsdaten, Referenzstationen, RINEX aus dem Archiv
     merge.py             # zwei Aufzeichnungen ausrichten (Lotausgleich, FGR+ICP) und zusammenschreiben
     meander.py           # Hülle um colorize_pipeline: DJI-Mäanderflug → Farbebene
     optik.py             # Optik der Mäanderkameras einmessen: Höhe, Brennweite, Thermalkamera
@@ -69,6 +70,7 @@ Super360Studio/
       mesh.py            #   Abschnitt Mesh, Mesh in der 3D-Ansicht
       export.py          #   Abschnitt Export, Statuszeile Georeferenz
       luftbild.py        #   Luftbild unter der Karte (Knopf im Reiter GPS)
+      sapos.py           #   Werkzeuge ▸ SAPOS-Zugang
       anzeige.py         #   Abschnitt Anzeige, Farbebenen, Farbe und Punktgröße, Menü Ansicht
       wiedergabe.py      #   Abschnitt Wiedergabe (RViz), eigener RViz-Arbeiter
       autotest.py        #   Autotest-Haken (SUPER360_AUTOTEST)
@@ -83,6 +85,7 @@ Super360Studio/
     explorationsgrad.py  # Kachel oben rechts in der Menüleiste: Explorationsgrad
     meander_align_window.py  # Ausrichtfenster des Mäanderflugs: Handjustage, Farbvorschau
     bundle_dialog.py     # Dialog für den Projekt-Export
+    sapos_dialog.py      # Dialog SAPOS-Zugang: Nutzerkennung und Passwort hinterlegen, prüfen
   calib/                 # Double-Sphere-Kalibrierung calib_result_new2.json (die einzige, die gilt;
                          # s. core/kalibrierung.py) und zwei ältere, die der Code nicht liest
   config/                # playback.rviz, fastlio/whs_dense.yaml
@@ -231,6 +234,7 @@ class BagReader:
     def read_imu_up(self, max_window_s=3.0) -> ImuUp | None: ...   # s. Kippkorrektur
     def read_gps(self) -> list[GpsFix]: ...
     def read_nav_pvt(self) -> list[dict]: ...  # NAV-PVT aus gps_ubx_topic, sonst []
+    def read_ubx(self) -> (bytes, enden, zeiten)  # roher UBX-Strom (RAWX/SFRBX für PPK)
     def close(self): ...                       # auch als Kontextmanager
 
 class ThreadLocalBag:                          # Fassade: ein echter BagReader je Thread
@@ -248,7 +252,8 @@ def parse_nav_pvt(daten, enden=None, zeiten=None) -> list[dict]:   # UBX-Bytestr
 NAV-PVT derselben Epoche zu (Bag-Zeit ±0,3 s, bestätigt über Lat/Lon, die der Treiber
 unverändert übernimmt) und füllt daraus `fix_type` wie GPSRAW (6 RTK Fixed und 5 RTK
 Float aus carrSoln, 4 bei diffSoln, 1 ohne gnssFixOK), `eph_cm`/`epv_cm` = hAcc/vAcc in
-cm (echte Genauigkeit, nicht HDOP wie bei mavros) und `satellites` = numSV. Eine
+cm (echte Genauigkeit, nicht HDOP wie bei mavros), `satellites` = numSV und
+`itow_ms` = GPS-Wochenzeit (für die Zuordnung nachgerechneter Positionen). Eine
 UBX-Meldung darf über Nachrichtengrenzen reichen; sie bekommt die Bag-Zeit der
 Nachricht, in der sie endet.
 Implementierung mit `rosbags.highlevel.AnyReader` + `rosbags.typesys` (Store ros2_humble,
@@ -1048,10 +1053,12 @@ bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox,
 * **Höhe:** nicht aus dem GPS. Das Bild liegt auf einer Ebene durch den Boden der
   Wolke (je 2-m-Zelle das 5-%-Quantil der Höhe, Zellen weit über der Ebene
   schrittweise verworfen), 0,3 m darunter, damit Bodenpunkte sichtbar bleiben.
-* **Bezugssystem:** `GPS_BEZUG = "ITRF2014"`: Fixe ohne Korrekturen und mit eigener
-  RTK-Basis stehen im aktuellen ITRF; vor allem anderen werden sie zur Messepoche
-  nach ETRS89 umgerechnet (Ende 2026 in Gelsenkirchen 0,91 m nach 229°). RTK über
-  SAPOS liefert schon ETRS89, dann `"ETRS89"`.
+* **Bezugssystem je Fix** (`fix_bezug`): ohne Korrekturdaten (fix_type ≤ 3)
+  `GPS_BEZUG = "ITRF2014"`, vor allem anderen zur Messepoche nach ETRS89 umgerechnet
+  (Ende 2026 in Gelsenkirchen 0,91 m nach 229°); mit Korrekturdaten (fix_type 4–6:
+  DGPS, RTK Float/Fixed) `KORREKTUR_BEZUG = "ETRS89"`, weil sie von SAPOS kommen; ein
+  Fix mit eigenem Attribut `bezug` (nachgerechnet) bringt ihn selbst mit. Der
+  Bericht nennt den Bezug der drei gewählten Fixe.
 * **Bildlage:** UTM-Ausschnitt über der Wolke (0,5–99,5-%-Perzentil + 15 m, auf
   10 m gerundet, höchstens 3 km), 0,1 m/px, gröber erst über 5000 px. Drei Ecken
   UTM → ETRS89 → ENU → Welt; UTM ↔ ENU ist auf einigen Kilometern affin
@@ -1059,6 +1066,40 @@ bild_bereich(lage, wolke_xy) / hole_dop(bbox, res, cache_dir) / ecken_welt(bbox,
 * Gemessen am Bag 2026-12-14 (F9P ohne RTK-Lösung, σ ≥ 2,3 m): 1113 brauchbare
   Fixe, Gier erwartet ±2,4°, die übrigen Fixe weichen im Median 12 m ab; Gebäude
   der Wolke liegen 4–8 m neben denen im Luftbild, die Drehung passt.
+
+## core/sapos.py
+
+SAPOS NRW, Qt-frei; Grundlage der nachträglichen RTK-Auswertung (PPK) der F9P-Rohdaten.
+```python
+zugang_datei() / zugang_laden() -> (benutzer, passwort) | None
+zugang_speichern(benutzer, passwort) / zugang_loeschen() / zugang_pruefen(benutzer, passwort)
+stationen(cache_dir) -> list[Station]      # aus Stationsparameter.zip (Sitelogs), 30 Tage Cache
+naechste(liste, lat, lon, n=3) -> [(Station, km)]
+hole_station_tag(tag, kennung, ziel_dir) -> (obs.rnx, nav.rnx)   # offenes Archiv, 15 s
+crx_nach_rnx(text) -> str                  # Compact RINEX 3.0 (Hatanaka) entpacken
+utc_tage(t0, t1) -> [date]
+```
+* **Zugangsdaten** app-weit in `~/.config/super360studio/sapos_zugang.json` (Datei 0600,
+  Ordner 0700, Umgebungsvariable `SUPER360_SAPOS_ZUGANG` für Tests), nie im Projekt.
+  `zugang_pruefen` meldet sich bei https://gppspro.saposnrw.de an (POST `index.php`,
+  Felder `username`/`password`) und wieder ab; angemeldet ist, wem „abmelden“
+  angeboten wird. Die Webanwendung liefert mit Anmeldung Daten einer virtuellen
+  Referenzstation (VRS) am Flugort im 1-s-Takt, höchstens 90 Tage zurück — nur als
+  Bestellung in der Web-Oberfläche, eine Schnittstelle dafür ist nicht dokumentiert.
+* **Offenes Archiv** (`ARCHIV`, OpenGeodata NRW, dl-de/zero-2.0): je UTC-Tag ein Zip
+  (~220 MB) mit Compact RINEX 3 aller 37 NRW-Stationen (15 s, GPS/GLO/GAL/BDS) und
+  den Bahndaten `BRDM00NRW…MN.rnx`; es erscheint mit einigen Tagen Verzögerung.
+  `hole_station_tag` liest über HTTP-Range (`_HttpDatei`, Blöcke à 2 MB) nur das
+  Inhaltsverzeichnis, die Station und die Bahndaten: für Essen am 2026-12-14 7
+  Teilabrufe, 5 s.
+* **Stationen:** Koordinaten der Sitelogs in ETRS89/DREF91 (Marker), Antenne und
+  Marker→ARP aus dem letzten nummerierten Eintrag 4.x. Nächste zu Gelsenkirchen:
+  ESSEN 2582 (12,9 km, LEIAR25.R4 LEIT), HALTERN 2601 (21,5 km), WESEL 2578 (30,7 km).
+* **Compact RINEX:** Epochenzeile und Flaggen als Textdifferenz (Leerzeichen = wie
+  vorher, `&` = Leerzeichen), Messwerte als Differenzen bis zur Ordnung des Bogens
+  (`k&Wert` beginnt einen Bogen, eine Lücke beendet ihn). Geprüft an Essen
+  2026-12-14: 5760 Epochen, glatte zweite Differenzen, Code minus Phase ändert sich
+  von Epoche zu Epoche um 0,24 m (Code-Rauschen).
 
 ## core/exploration.py
 
@@ -1212,7 +1253,12 @@ Frames vorladen), UI nie blockieren; Drop-Frames wenn zu langsam (Stamps-basiert
 Zeigt GpsQuality: Ampel (rot/gelb/grün), Kennzahlen-Tabelle (fix_type-Histogramm,
 Satelliten, eph, Baseline), Gründe-Liste, Knopf "Georeferenzierung ausführen"
 (nur aktiv wenn usable) → zeigt GeorefResult (EPSG, RMS, Ursprung) + Hinweistext.
-Signal `georefReady = pyqtSignal(object)`. Darunter der Abschnitt **Luftbild**: Knopf
+Signal `georefReady = pyqtSignal(object)`. Unter den Gründen der Abschnitt **GPS
+verbessern (SAPOS NRW)**: Zeile, ob ein SAPOS-Zugang hinterlegt ist
+(`zeige_sapos_zugang`, liest core.sapos), Knopf „SAPOS-Zugangsdaten …“ sendet
+`saposZugangGewuenscht`, das Fenster öffnet den Dialog (`ui/fenster/sapos.py`, wie
+Werkzeuge ▸ SAPOS-Zugang) und frischt die Zeile danach auf. Darunter der Abschnitt
+**Luftbild**: Knopf
 „Luftbild an den 3 besten Fixen ausrichten“ (frei mit Karte und ≥ 3 Fixen) sendet
 `luftbildGewuenscht`; das Hauptfenster rechnet im Arbeiter (`ui/fenster/luftbild.py`,
 `core.luftbild.berechne`), zeigt das Bild in der 3D-Ansicht und den Bericht über

@@ -63,6 +63,7 @@ from ui.fenster.splat import SplatMixin
 from ui.fenster.mesh import MeshMixin
 from ui.fenster.export import ExportMixin
 from ui.fenster.luftbild import LuftbildMixin
+from ui.fenster.sapos import SaposMixin
 from ui.fenster.anzeige import AnzeigeMixin
 from ui.fenster.wiedergabe import WiedergabeMixin
 from ui.fenster.autotest import AutotestMixin
@@ -80,6 +81,7 @@ class MainWindow(GrundgeruestMixin,
                  MeshMixin,
                  ExportMixin,
                  LuftbildMixin,
+                 SaposMixin,
                  AnzeigeMixin,
                  WiedergabeMixin,
                  AutotestMixin,
@@ -357,6 +359,7 @@ class MainWindow(GrundgeruestMixin,
         self._gps_panel.georefReady.connect(self._on_georef_ready)
         self._gps_panel.luftbildGewuenscht.connect(self._on_luftbild_gewuenscht)
         self._gps_panel.luftbildVerworfen.connect(self._on_luftbild_verworfen)
+        self._gps_panel.saposZugangGewuenscht.connect(self._on_sapos_zugang)
 
         # -------------------------------------------------------- Timerstart
         # Die RViz-Knoepfe folgen der Prozesslage erst, wenn alles steht.
