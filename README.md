@@ -197,6 +197,9 @@ wieder ein.
 Ganz oben rechts steht der **Explorationsgrad** des offenen Fluges — wie viel des
 Zielgebiets die Drohne im Explorationsmodus gesehen hat (s. unten).
 
+Unter **Werkzeuge → SAPOS-Zugang …** lassen sich die Zugangsdaten von SAPOS NRW
+hinterlegen (s. „GPS, Georeferenz und Luftbild“).
+
 Kurzbefehle: `Strg+O` Rosbag öffnen, `Strg+Umschalt+P` Projekt aus dem Cache,
 `Strg+I` exportiertes Projekt öffnen, `Strg+Umschalt+O` zweiten Flug laden,
 `F5` Karte berechnen, `F6` einfärben (360°-Kamera), `F7` Mäander einfärben,
@@ -997,6 +1000,46 @@ danach „Bereit“ — außer ein Schritt läuft, dann bleibt sie bei ihm. Hat 
 eine leere `metadata.yaml` (abgebrochene Aufnahme), wird sie vor dem Abspielen
 einmal rekonstruiert. Dafür braucht es ROS 2 und EPIC (s. „Vor dem ersten Start“).
 
+## GPS, Georeferenz und Luftbild
+
+Alles zum GPS steht im Reiter **GPS**, von oben nach unten in der Reihenfolge, in der
+man es braucht:
+
+1. **Qualität:** Ampel, Kennzahlen und Gründe. Hat das Bag einen u-blox-Empfänger mit
+   Rohdaten (`/gps/f9p/fix` und `/gps/f9p/ubx`), nimmt die App ihn statt des GPS am
+   Flugregler und zeigt RTK Fixed/Float und die echte Genauigkeit.
+2. **GPS verbessern (SAPOS NRW):** „Mit SAPOS nachrechnen (PPK)“ rechnet die
+   Positionen aus den Rohdaten gegen die nächste SAPOS-Station nach (s. „PPK“).
+   Darunter die SAPOS-Zugangsdaten.
+3. **Georeferenzierung ausführen:** Lage über alle GPS-Fixe, für den LAS-Export in
+   UTM (WGS84).
+4. **Luftbild:** Lage aus den drei besten Fixen, dann an den amtlichen Karten
+   verfeinert; das Luftbild liegt danach unter der Wolke, und der LAS-Export schreibt
+   in ETRS89/UTM 32N mit genau dieser Lage (s. „Luftbild“).
+
+Der Abschnitt **9 · Export** sagt in seiner Statuszeile, in welchem System LAS gerade
+schreibt; es gilt, was zuletzt gerechnet wurde (Georeferenzierung oder Luftbild).
+
+**Woher die Daten kommen:** Luftbild (DOP 10 cm), Gebäudeumrisse (ALKIS), Oberflächenmodell
+(nDOM) und die Referenzdaten für PPK stammen von Geobasis NRW bzw. SAPOS NRW, alle als
+Open Data unter der *Datenlizenz Deutschland – Zero 2.0*: frei nutzbar, auch weiterzugeben,
+ohne Pflicht zur Quellenangabe. Die App lädt nur, was der Ausschnitt braucht, und legt
+es im Projekt ab; dafür braucht sie Internet und einen Flug in Nordrhein-Westfalen.
+
+**Für gute RTK-Aufnahmen:** Der F9P braucht freie Sicht nach oben und eine Antenne mit
+Abstand zu Akku, Rechner und Kameras. Im Bag kommt ein guter Empfang mit 40–50 dB-Hz
+an (der Bericht von PPK nennt den Wert); am 2026-12-14 waren es 28 dB-Hz: live gar
+kein RTK, nachgerechnet nur 18 Epochen RTK Fixed und sonst Meter-Fehler. Live-RTK braucht Korrekturdaten auf der Drohne (etwa
+SAPOS per NTRIP an den F9P); fehlen sie im Flug, hilft PPK, solange der UBX-Strom mit
+RXM-RAWX aufgezeichnet ist.
+
+**Kompass:** Die App nutzt ihn nicht. Im Bag vom 2026-12-14 war er von der Elektronik
+an Bord stark gestört (Störfeld ~55 µT gegen ~18 µT waagrechtes Erdfeld) und die
+Einbaulage zum LiDAR stimmt in `/tf_static` nicht; die Drehung aus GPS und Karte ist
+ohnehin genauer, als ein Kompass sie liefern könnte. Brauchbar würde er für kurze
+Flüge, bei denen das GPS die Drehung nicht festlegt — dafür müsste er kalibriert,
+von der Elektronik abgerückt und seine Einbaulage eingetragen sein.
+
 ## Luftbild
 
 Im Reiter **GPS** legt **„Luftbild an den 3 besten Fixen ausrichten“** das Luftbild
@@ -1080,7 +1123,8 @@ Satelliten je Epoche. Antenne, Kabel und freie Sicht nach oben prüfen; die Aufn
 lief getragen zwischen Gebäuden und unter Bäumen.
 
 **RTKLIB** (rtklibexplorer demo5, b34k) wird gebraucht und ist nicht Teil von
-`installieren.sh`. Einmal bauen, ohne sudo:
+`installieren.sh`. Einmal bauen, ohne sudo (braucht gcc und make, sonst vorher
+`sudo apt install build-essential`):
 
 ```bash
 git clone --depth 1 --branch b34k https://github.com/rtklibexplorer/RTKLIB.git ~/rtklib-b34k
@@ -1102,7 +1146,9 @@ die Umgebungsvariable `SUPER360_CACHE_ROOT`.
 
 `<cache_root>/<bagname>-<pfad-hash>/` enthält `recording/` (Punkte/Posen),
 `colors/`, `pano_1920/` (gestitchte JPEGs, Breite fest 1920 px), `extrinsic.json`,
-`settings.json`, `exploration.json` (Explorationsgrad) und `luftbild/`. Löschen ist jederzeit
+`settings.json`, `exploration.json` (Explorationsgrad), `luftbild/` (Luftbild, ALKIS, nDOM)
+und `ppk/` (nachgerechnete GPS-Positionen). Direkt in `<cache_root>` liegt `sapos/` mit den
+Stationsdaten und Tagesdateien von SAPOS. Löschen ist jederzeit
 erlaubt (wird neu berechnet). Direkt in `<cache_root>` steht `seitenleiste.json`
 mit der gezogenen Breite der Seitenleiste.
 
@@ -1125,6 +1171,12 @@ Erfolg).
   RTK-Lösung** zustande: alle 1735 NAV-PVT-Meldungen haben carrSoln=0 und
   diffSoln=0 (keine Korrekturdaten angekommen), Genauigkeit 2,3 m im besten Fall,
   6,1 m im Median. Das Luftbild liegt dort 4–8 m neben der Wolke; die Drehung passt.
+- Luftbild, Kartenausrichtung und PPK gehen nur in Nordrhein-Westfalen (Daten von
+  Geobasis NRW und SAPOS NRW). Die Kartenausrichtung braucht Gebäude mit Wänden in der
+  Wolke und richtet die Höhe nicht aus. PPK braucht den UBX-Strom des F9P mit
+  Rohdaten und RTKLIB; die offenen SAPOS-Tagesdaten erscheinen erst nach einigen
+  Tagen. Daten einer virtuellen Referenzstation mit dem SAPOS-Zugang sind noch nicht
+  angebunden (die Webanwendung hat dafür keine Schnittstelle).
 - Kamera↔Lidar-Extrinsik ist nicht werksseitig kalibriert; „Automatisch
   kalibrieren (grob)“ ist grob (Rotation, ±wenige Grad) — Feinjustage über die
   Schieber im Abschnitt **Kamera-Kalibrierung**, Ergebnis wird pro Bag gespeichert.
